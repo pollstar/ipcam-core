@@ -1,0 +1,81 @@
+# common.mk — общие правила сборки приложения. Подключается из Makefile проекта платы:
+#
+#   CORE  := $(abspath ../ipcam-core)        # где лежит этот репозиторий (submodule)
+#   include $(CORE)/mk/common.mk             # после board.mk и флагов тулчейна
+#
+# Проект платы обязан задать до include:
+#   BOARD_MK   путь к своему board.mk (список FEAT_* и BOARD_NAME)
+#   CROSS      префикс тулчейна
+#   HAL_SRC    свои файлы HAL (src/hal/*.c) — реализация include/hal/*.h
+#   PLAT_SRC   свои платформенные модули конвейера (vi, venc, photo, osd-бэкенд, ...)
+#   BUILD, OUT каталоги сборки и готового бинарника
+#   CPPFLAGS   -I на заголовки SDK платформы
+#   LDLIBS     библиотеки платформы
+#
+# Общий код ничего не знает ни о тулчейне, ни об SDK: он собирается теми же флагами,
+# что и платформенный, и видит только include/ этого репозитория.
+
+ifndef BOARD_MK
+$(error не задан BOARD_MK: укажите файл конфигурации платы)
+endif
+include $(BOARD_MK)
+
+CORE_INC := $(CORE)/include
+CORE_SRC := $(CORE)/src/core
+
+# ---------- из board.mk в -D ----------
+# Каждая FEAT_* попадает в компилятор; выключенная (0) тоже, чтобы #if видел явный 0,
+# а не «не определено» — так опечатка в имени не включит функцию молча.
+FEATURES := PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT WIFI PHOTO RTSP WEBRTC OSD
+BOARD_DEFS := $(foreach f,$(FEATURES),-DFEAT_$(f)=$(or $(FEAT_$(f)),0)) \
+              -DBOARD_NAME='"$(BOARD_NAME)"'
+ifdef VREC_CONF
+BOARD_DEFS += -DVREC_CONF='"$(VREC_CONF)"'
+endif
+ifdef ZONES_CONF
+BOARD_DEFS += -DZONES_CONF='"$(ZONES_CONF)"'
+endif
+
+CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
+
+# ---------- общие модули ----------
+# Безусловные: без них приложения нет.
+CORE_MODS := vrec conf status util json pipe record mux ring store event
+# Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
+CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
+CORE_MODS += $(if $(filter 1,$(FEAT_ZOOM)),zoom)
+CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),npu yolo)
+CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)
+CORE_MODS += $(if $(filter 1,$(FEAT_AUDIO)),audio)
+CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
+CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
+CORE_MODS += $(if $(filter 1,$(FEAT_PHOTO)),photo)
+
+# Сетевые модули — отдельными переключателями: их наличие от железа не зависит,
+# но live555 и mbedTLS есть не в каждой сборке.
+CORE_MODS += $(if $(filter 1,$(FEAT_WEBRTC)),webrtc)
+CORE_CXX_MODS := $(if $(filter 1,$(FEAT_RTSP)),rtsp)
+
+CORE_OBJ := $(addprefix $(BUILD)/core_,$(addsuffix .o,$(CORE_MODS))) \
+            $(addprefix $(BUILD)/core_,$(addsuffix .o,$(CORE_CXX_MODS)))
+HAL_OBJ  := $(addprefix $(BUILD)/,$(notdir $(HAL_SRC:.c=.o)))
+PLAT_OBJ := $(addprefix $(BUILD)/,$(notdir $(PLAT_SRC:.c=.o)))
+
+DEPFLAGS = -MMD -MP
+
+$(BUILD)/core_%.o: $(CORE_SRC)/%.c | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
+$(BUILD)/core_%.o: $(CORE_SRC)/%.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BUILD) $(OUT):
+	mkdir -p $@
+
+-include $(wildcard $(BUILD)/*.d)
+
+# Что собрано — одной строкой, чтобы в логе сборки было видно конфигурацию платы.
+.PHONY: core-info
+core-info:
+	@echo "плата:    $(BOARD_NAME)"
+	@echo "функции:  $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
+	@echo "общие:    $(CORE_MODS) $(CORE_CXX_MODS)"
