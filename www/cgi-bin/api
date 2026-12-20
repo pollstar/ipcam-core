@@ -196,7 +196,17 @@ if [ "$REQUEST_METHOD" = GET ]; then
     done
 fi
 
-APPDIR=/media/custom/app
+# Корень своего хозяйства определяется по месту самого файла, а не зашивается: у разных плат
+# носитель монтируется по-разному (V851SE — /media, ST426 — /mnt/sdcard). Этот файл лежит в
+# <CUSTOM>/app/www/cgi-bin/api, то есть CUSTOM — четыре уровня вверх. Переопределяется
+# переменной окружения CUSTOM (её может задать httpd через -c или обёртка).
+# ${0%/*} — dirname средствами шелла: dirname есть не в каждом стоковом busybox.
+if [ -z "${CUSTOM:-}" ]; then
+    _me=$0
+    case "$_me" in */*) _d=${_me%/*} ;; *) _d=. ;; esac
+    CUSTOM=$(cd "$_d/../../.." 2>/dev/null && pwd)
+fi
+APPDIR=$CUSTOM/app
 CONF=$APPDIR/vrec.conf
 CONFHELP=$APPDIR/vrec.conf.help     # справка по ключам — в начало vrec.conf (conf_write)
 VREC=$APPDIR/vrec
@@ -206,18 +216,22 @@ LIGHTCMD=/tmp/vrec.light
 AUDIOCMD=/tmp/vrec.audio
 OSDCMD=/tmp/vrec.osd
 LEVEL=/tmp/vrec.level
-LOGCONF=/media/custom/etc/log.conf
-NETCONF=/media/custom/etc/net.conf
-TIMESYNC=/media/custom/timesync.sh
-WIFI=/media/custom/wifi.sh
-ETH=/media/custom/eth.sh
-ONVIFSH=/media/custom/onvif.sh
-MQTTSH=/media/custom/mqtt.sh
+LOGCONF=$CUSTOM/etc/log.conf
+NETCONF=$CUSTOM/etc/net.conf
+# Службы: у V851SE лежат в корне custom/, в вынесенной раскладке — в svc/ (doc/runtime.md).
+# Берём svc/, если он есть, иначе корень — чтобы работало на обеих платах.
+_svc=$CUSTOM/svc
+[ -d "$_svc" ] || _svc=$CUSTOM
+TIMESYNC=$_svc/timesync.sh
+WIFI=$_svc/wifi.sh
+ETH=$_svc/eth.sh
+ONVIFSH=$_svc/onvif.sh
+MQTTSH=$_svc/mqtt.sh
 LOGSTATE=/tmp/logsd.state
 PTZCMD=/tmp/vrec.ptz
 SPKCMD=/tmp/vrec.spk
 SPKSTATE=/tmp/vrec.spk.json
-SOUNDS=/media/custom/sounds
+SOUNDS=$CUSTOM/sounds
 ZONES=$APPDIR/zones.conf
 ZSTATE=/tmp/vrec.zones.json
 ZEVENTS=/tmp/vrec.events.json
@@ -279,21 +293,24 @@ live_val() {
 "*) fail 500 "$1: a line break in the value" ;; esac
 }
 
-if [ ! -x /media/custom/bin/jsonfilter ]; then  # без него все разборы молча дают пусто: сказать прямо
+if [ ! -x $CUSTOM/bin/jsonfilter ]; then  # без него все разборы молча дают пусто: сказать прямо
     printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
-        '{"ok":false,"error":"no /media/custom/bin/jsonfilter on the card: run tools/build_jsonfilter.sh and deploy bin/jsonfilter"}'
+        "{\"ok\":false,\"error\":\"no $CUSTOM/bin/jsonfilter on the card: run tools/build_jsonfilter.sh and deploy bin/jsonfilter\"}"
     exit 0
 fi
-if [ -r /media/custom/lib/json.sh ]; then
-    . /media/custom/lib/json.sh             # js: строка → JSON-строка в кавычках; jf, jfv — разбор
+# JF в lib/json.sh тоже зашит под V851SE — переопределяем под найденный CUSTOM до подключения.
+JF=$CUSTOM/bin/jsonfilter
+if [ -r $CUSTOM/lib/json.sh ]; then
+    . $CUSTOM/lib/json.sh                   # js: строка → JSON-строка в кавычках; jf, jfv — разбор
+    JF=$CUSTOM/bin/jsonfilter               # json.sh переприсваивает JF — вернуть свой путь
     type jf > /dev/null 2>&1 || {           # старый lib/json.sh (только js, jsn): все разборы молча дали бы пусто
         printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
-            '{"ok":false,"error":"/media/custom/lib/json.sh on the card is outdated (no jf): deploy custom/lib"}'
+            "{\"ok\":false,\"error\":\"$CUSTOM/lib/json.sh on the card is outdated (no jf): deploy custom/lib\"}"
         exit 0
     }
 else                                        # без js любой ответ со строкой — битый JSON: сказать прямо
     printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
-        '{"ok":false,"error":"no /media/custom/lib/json.sh on the card: deploy custom/lib"}'
+        "{\"ok\":false,\"error\":\"no $CUSTOM/lib/json.sh on the card: deploy custom/lib\"}"
     exit 0
 fi
 

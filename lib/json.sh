@@ -33,6 +33,19 @@ js() {
 
 jsn() { [ -n "$1" ] && js "$1" || echo null; }
 
-JF=/media/custom/bin/jsonfilter
+# Путь к jsonfilter: подключающий скрипт может задать JF или CUSTOM заранее (api так и делает),
+# иначе вычисляем по месту самого json.sh — он лежит в <CUSTOM>/lib/. Зашивать нельзя:
+# носитель монтируется по-разному (V851SE — /media/custom, ST426 — /mnt/sdcard/custom).
+if [ -z "${JF:-}" ]; then
+    if [ -n "${CUSTOM:-}" ]; then
+        JF=$CUSTOM/bin/jsonfilter
+    else
+        # $0 — скрипт, который нас подключил, поэтому идём от пути этого файла, если шелл его
+        # знает ($BASH_SOURCE нет в ash), иначе от $0 на уровень вверх из lib/.
+        case "$0" in */*) _jd=${0%/*} ;; *) _jd=. ;; esac
+        JF=$(cd "$_jd/.." 2>/dev/null && pwd)/bin/jsonfilter
+        [ -x "$JF" ] || JF=/media/custom/bin/jsonfilter   # как было: совместимость с V851SE
+    fi
+fi
 jf() { $JF -q "$@" 2>/dev/null; }
 jfv() { jf "$@" | sed 's/^export //; s/; export /; /g'; }

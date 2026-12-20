@@ -13,10 +13,23 @@
 # стартует, править здесь ничего не надо. Та же дисциплина, что у api.d (см. www/README.md).
 #
 # stdout уходит в лог точки входа, поэтому всё дублируется в UART через /dev/console.
-CUSTOM=${CUSTOM:-$(cd "$(dirname "$0")" && pwd)}
+# Путь к себе — только средствами шелла: ни dirname, ни cut, ни head здесь звать нельзя.
+# Этот блок выполняется ДО того, как ниже встанет свой busybox, то есть в стоковом окружении
+# камеры, а оно бывает урезано до предела: на ST426 (Fullhan) в стоковом busybox нет ни
+# dirname, ни basename, ни cut, ни tr, ни head, ни uname, ни pidof. С `dirname` переменная
+# CUSTOM молча становилась пустой, и дальше не работало ничего: свой busybox не ставился
+# (`--install: applet not found`), пользователи брались из `//etc/passwd.add`.
+# ${0%/*} — это dirname для шелла; если в $0 нет "/", каталог текущий.
+case "$0" in
+    */*) _d=${0%/*} ;;
+    *)   _d=. ;;
+esac
+CUSTOM=${CUSTOM:-$(cd "$_d" && pwd)}
 SVC=$CUSTOM/svc
 log() {
-    msg="[start.sh $(cut -d' ' -f1 /proc/uptime)] $*"
+    # Время — builtin read, по той же причине: cut появится только со своим busybox.
+    read _up _rest < /proc/uptime 2>/dev/null
+    msg="[start.sh $_up] $*"
     echo "$msg"
     # Дублируем в UART: stdout уходит в файл, а консоль — единственное, что видно при отладке.
     # Проверка — чтобы на хосте (make check) не сыпались ошибки перенаправления.
@@ -34,9 +47,18 @@ local_hook() {
     if "local_$1"; then :; else log "local_$1 returned $?"; fi
 }
 
+# Баннер читает /proc напрямую: uname, cut и tr в стоковом busybox могут отсутствовать,
+# а свой встанет только следующим блоком. Версия ядра — из /proc/sys/kernel/osrelease
+# (то же, что `uname -r`), нагрузка и память — разбором строк шеллом.
+read _kver < /proc/sys/kernel/osrelease 2>/dev/null
+read _l1 _l2 _l3 _rest < /proc/loadavg 2>/dev/null
+_memfree=
+while read _k _v _u; do
+    [ "$_k" = "MemFree:" ] && { _memfree="$_v ${_u:-kB}"; break; }
+done < /proc/meminfo 2>/dev/null
 log "=================================================="
-log "  custom start.sh, pid $$, kernel $(uname -r)"
-log "  $(cut -d' ' -f1-3 /proc/loadavg) load, $(grep MemFree /proc/meminfo | tr -s ' ')"
+log "  custom start.sh, pid $$, kernel $_kver"
+log "  $_l1 $_l2 $_l3 load, MemFree $_memfree"
 log "=================================================="
 
 # ---------- свой busybox ----------
