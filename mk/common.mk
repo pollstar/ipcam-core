@@ -39,17 +39,15 @@ endif
 CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
-# Безусловные: без них приложения нет.
-CORE_MODS := vrec conf status util json pipe record mux ring store event
+# Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
+# (vrec, conf, pipe, record, npu, photo, osd, light, audio), — в src/plat-pending,
+# их проект платы пока собирает у себя; см. src/plat-pending/README.md.
+CORE_MODS := status util json mux ring store event
 # Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
-CORE_MODS += $(if $(filter 1,$(FEAT_ZOOM)),zoom)
-CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),npu yolo)
-CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)
-CORE_MODS += $(if $(filter 1,$(FEAT_AUDIO)),audio)
+CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),yolo)
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
-CORE_MODS += $(if $(filter 1,$(FEAT_PHOTO)),photo)
 
 # Сетевые модули — отдельными переключателями: их наличие от железа не зависит,
 # но live555 и mbedTLS есть не в каждой сборке.
@@ -76,6 +74,7 @@ $(BUILD) $(OUT):
 # Что собрано — одной строкой, чтобы в логе сборки было видно конфигурацию платы.
 .PHONY: core-info
 core-info:
-	@echo "плата:    $(BOARD_NAME)"
-	@echo "функции:  $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
-	@echo "общие:    $(CORE_MODS) $(CORE_CXX_MODS)"
+	@echo "плата:     $(BOARD_NAME)"
+	@echo "функции:   $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
+	@echo "общие:     $(CORE_MODS) $(CORE_CXX_MODS)"
+	@echo "платформа: $(notdir $(HAL_SRC:.c=)) $(notdir $(PLAT_SRC:.c=))"
