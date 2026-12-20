@@ -1,0 +1,82 @@
+jsonfilter: -j prints every value as JSON text.
+
+Without it a string is printed bare and a boolean as 0/1, so the type is lost and a part of an object cannot be
+put back together. With -j each matched value is JSON text: -e '@.a' prints "text" in quotes, and
+-e 'VAR=@.a' gives VAR='"text"' for eval — ready to be pasted into a JSON reply. The camera api builds
+"key":value fragments of the vrec settings this way (ROADMAP_SD 5.46).
+
+--- a/main.c	2026-11-20 18:27:02.115990361 +0000
++++ b/main.c	2026-11-20 18:27:02.135990361 +0000
+@@ -53,7 +53,8 @@
+ 	"  -F separator	Specify a field separator when using export\n"
+ 	"  -t <pattern>	Print the type of values matched by pattern\n"
+ 	"  -e <pattern>	Print the values matched by pattern\n"
+-	"  -e VAR=<pat>	Serialize matched value for shell \"eval\"\n\n"
++	"  -e VAR=<pat>	Serialize matched value for shell \"eval\"\n"
++	"  -j		Print every value as JSON text (strings quoted, null as null)\n\n"
+ 	"== Patterns ==\n\n"
+ 	"  Patterns are JsonPath: http://goessner.net/articles/JsonPath/\n"
+ 	"  This tool implements $, @, [], * and the union operator ','\n"
+@@ -211,6 +212,15 @@
+ 	(*sc)++;
+ }
+ 
++static bool json_mode;
++
++static const char *
++json_text(struct json_object *obj)
++{
++	return json_object_to_json_string_ext(obj,
++	       JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
++}
++
+ static void
+ export_value(struct list_head *matches, const char *prefix, const char *sep,
+              int limit)
+@@ -231,6 +241,13 @@
+ 			if (limit-- <= 0)
+ 				break;
+ 
++			if (json_mode)
++			{
++				print_separator(sep, &sc, sl);
++				print_string(json_text(item->jsobj));
++				continue;
++			}
++
+ 			switch (json_object_get_type(item->jsobj))
+ 			{
+ 			case json_type_object:
+@@ -288,6 +305,12 @@
+ 			if (limit-- <= 0)
+ 				break;
+ 
++			if (json_mode)
++			{
++				printf("%s\n", json_text(item->jsobj));
++				continue;
++			}
++
+ 			switch (json_object_get_type(item->jsobj))
+ 			{
+ 			case json_type_object:
+@@ -481,7 +504,7 @@
+ 		goto out;
+ 	}
+ 
+-	while ((opt = getopt(argc, argv, "ahi:s:e:t:F:l:q")) != -1)
++	while ((opt = getopt(argc, argv, "ahi:s:e:t:F:l:qj")) != -1)
+ 	{
+ 		switch (opt)
+ 		{
+@@ -489,6 +512,10 @@
+ 			array_mode = true;
+ 			break;
+ 
++		case 'j':
++			json_mode = true;
++			break;
++
+ 		case 'h':
+ 			print_usage(argv[0]);
+ 			goto out;

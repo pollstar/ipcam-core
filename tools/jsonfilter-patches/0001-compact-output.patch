@@ -1,0 +1,30 @@
+jsonfilter: compact output, numbers as in the source.
+
+Objects and arrays were printed with spaces ({ "a": 1, "b": [ 2 ] }) and "/" as "\/". The camera scripts cut
+objects out of /tmp/vrec.json and pass them on to the web page; printed compact and without "\/" they are
+byte-identical to the source, as the sed patterns they replace produced.
+
+In export mode (-e 'VAR=@.path') a double was printed with "%f" (1.50 -> 1.500000); print it as json-c keeps
+it, which is the text from the source.
+
+--- a/main.c	2026-03-15 23:49:06.000000000 +0000
++++ b/main.c	2026-11-20 17:10:02.848524630 +0000
+@@ -266,7 +266,7 @@
+ 
+ 			case json_type_double:
+ 				print_separator(sep, &sc, sl);
+-				printf("%f", json_object_get_double(item->jsobj));
++				printf("%s", json_object_to_json_string(item->jsobj));
+ 				break;
+ 
+ 			case json_type_string:
+@@ -295,7 +295,8 @@
+ 			case json_type_boolean:
+ 			case json_type_int:
+ 			case json_type_double:
+-				printf("%s\n", json_object_to_json_string(item->jsobj));
++				printf("%s\n", json_object_to_json_string_ext(item->jsobj,
++				       JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE));
+ 				break;
+ 
+ 			case json_type_string:

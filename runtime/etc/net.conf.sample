@@ -1,0 +1,103 @@
+# etc/net.conf — настройки сети и времени, читает start.sh (shell, строки KEY=value).
+# Файл необязателен: без него MAC из env U-Boot (ethaddr), DHCP, MTU 1500, время auto (NTP pool.ntp.org, без
+# интернета — из HTTP шлюза), TZ UTC.
+
+# MAC eth0. Пусто — взять ethaddr из env U-Boot (fw_printenv), если и там нет — оставить случайный от ядра.
+MAC=
+
+# dhcp или static
+MODE=dhcp
+
+# Имя системы (hostname) и для роутера (udhcpc -x hostname:, видно в списке клиентов). Пусто — не задавать.
+HOSTNAME=ipcam
+
+# mDNS (svc/mdns.sh): 1 — камера отвечает на <HOSTNAME>.local и объявляет службы
+# (http, rtsp, ssh) для DNS-SD. 0 — выключено.
+MDNS=1
+# 1 — каждый ответ mDNS ещё и напрямую (unicast) тому, кто спросил: нужно, если роутер не пропускает multicast
+# из кабеля в Wi-Fi (тогда с ноутбука по Wi-Fi имя .local не находится). 0 — только multicast, как в стандарте.
+MDNS_UNICAST=1
+
+# HTTPS (svc/https.sh): lighttpd на этом порту перед httpd, самоподписанный сертификат во флеше
+# каталоге, который переживает замену карты. Нужен домофону: браузер даёт микрофон только по HTTPS. Пусто или 0 — выключен.
+HTTPS_PORT=443
+
+# ONVIF (svc/onvif.sh): камеру находят и подключают NVR, Home Assistant, Frigate, ONVIF Device
+# Manager. 1 — включён: WS-Discovery и службы http://<адрес>:<ONVIF_PORT>/onvif/device_service. Меняется и с
+# web-страницы (вкладка «Сеть»).
+ONVIF=1
+ONVIF_PORT=8899
+# Логин и пароль для клиентов ONVIF. Пароль хранится здесь открытым текстом (так устроена проверка ONVIF);
+# пусто — без проверки: адреса потоков, поворот и перезагрузка доступны всем в сети.
+ONVIF_USER=admin
+ONVIF_PASS=
+# 1 — события ONVIF: движение и человек в зонах (вкладка «Зоны») — датчики в Home Assistant, запись по событию в NVR.
+ONVIF_EVENTS=1
+
+# MQTT (svc/mqtt.sh): камера подключается к брокеру, публикует состояние и события зон,
+# принимает команды (подсветка, пресеты PTZ, сирена, фото, режим записи, перезагрузка). 1 — включён; нужен MQTT_HOST.
+# Меняется и с web-страницы (вкладка «Сеть»). Темы — в шапке svc/mqtt.sh.
+MQTT=0
+# Брокер: имя или адрес IPv4 и порт. Без TLS — брокер в своей сети.
+MQTT_HOST=
+MQTT_PORT=1883
+# Логин и пароль у брокера (пароль здесь открытым текстом); пусто — без них.
+MQTT_USER=
+MQTT_PASS=
+# Начало всех тем: <MQTT_PREFIX>/status, <MQTT_PREFIX>/state, ... Пусто — HOSTNAME.
+MQTT_PREFIX=
+# 1 — автообнаружение в Home Assistant (MQTT discovery): камера сама появляется устройством с датчиками зон,
+# выбором подсветки, кнопками пресетов. MQTT_HA_PREFIX — префикс discovery в HA (по умолчанию homeassistant).
+MQTT_HA=1
+
+# Пусто — оставить как есть.
+MTU=1500
+
+# Только для MODE=static
+IP=192.168.0.222
+NETMASK=255.255.255.0
+GATEWAY=192.168.0.1
+DNS="192.168.0.1"
+
+# Wi-Fi (svc/wifi.sh). Меняется и с web-страницы (вкладка «Сеть»).
+# off — выключен; sta — подключаться к сети; ap — своя точка доступа (телефон подключается прямо к камере).
+WIFI_MODE=off
+# 1 — включать Wi-Fi, только когда по кабелю нет связи (нет линка или адреса на eth0) дольше WIFI_WAIT с;
+# связь по кабелю вернулась и держится минуту — Wi-Fi выключается. 0 — Wi-Fi всегда, вместе с eth0.
+WIFI_BACKUP=1
+WIFI_WAIT=30
+# Сети для sta по убыванию приоритета (до трёх). WIFI_PSK — 64 hex-символа (PSK, его считает страница) или
+# пароль 8–63 символа в кавычках; пусто — открытая сеть.
+WIFI_SSID=
+WIFI_PSK=
+WIFI_SSID2=
+WIFI_PSK2=
+WIFI_SSID3=
+WIFI_PSK3=
+# Адрес на wlan0 в режиме sta: dhcp или static (тогда WIFI_IP, WIFI_NETMASK, WIFI_GATEWAY, WIFI_DNS).
+WIFI_IPMODE=dhcp
+WIFI_IP=
+WIFI_NETMASK=255.255.255.0
+WIFI_GATEWAY=
+WIFI_DNS=
+# Точка доступа (ap). Имя пусто — <HOSTNAME>-<4 последние цифры MAC wlan0>. Пароль WPA2 8–63 символа.
+# Камера — WIFI_AP_IP/24, клиенты получают адреса .100–.199.
+WIFI_AP_SSID=
+WIFI_AP_PASS=
+WIFI_AP_CHANNEL=6
+WIFI_AP_IP=192.168.4.1
+
+# Время (svc/timesync.sh). auto — из интернета (NTP), а если интернета нет — из заголовка
+# Date HTTP-ответа роутера; manual — ntpd и HTTP выключены, время ставится на web-странице (вкладка «Управление»).
+# Меняется и с web-страницы.
+TIME_MODE=auto
+# Серверы NTP через пробел; пусто — ntpd не запускать.
+NTP="pool.ntp.org"
+# Источник, когда NTP не отвечает: заголовок Date в HTTP-ответе, URL через пробел; gw — шлюз по умолчанию
+# (роутер). Нужен, если камере закрыт интернет. Пусто — не использовать.
+HTTP_TIME=gw
+# Часовой пояс в формате POSIX TZ (musl не читает базу зон). Киев: EET-2EEST,M3.5.0/3,M10.5.0/4
+TZ="EET-2EEST,M3.5.0/3,M10.5.0/4"
+
+# HTTP API и страница управления): busybox httpd на этом порту. Пусто — не запускать.
+HTTP_PORT=80

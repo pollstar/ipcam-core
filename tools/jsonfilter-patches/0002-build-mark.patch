@@ -1,0 +1,16 @@
+jsonfilter: build mark.
+
+The camera scripts depend on 0001 (compact output) and 0003 (-j). tools/deploy.sh looks for the string "compact-2" in the binary
+and refuses to send one built without the patches. Change the mark when the output format changes again.
+
+--- a/main.c	2026-11-20 18:21:12.003990361 +0000
++++ b/main.c	2026-11-20 18:21:12.007990361 +0000
+@@ -42,7 +42,7 @@
+ print_usage(char *app)
+ {
+ 	printf(
+-	"== Usage ==\n\n"
++	"== Usage == (openipc build: compact-2)\n\n"
+ 	"  # %s [-a] [-i <file> | -s \"json...\"] {-t <pattern> | -e <pattern>}\n"
+ 	"  -q		Quiet, no errors are printed\n"
+ 	"  -h, --help	Print this help\n"
