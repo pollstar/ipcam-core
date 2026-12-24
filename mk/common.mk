@@ -45,9 +45,12 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (vrec, conf, pipe, record, npu, photo, light, audio), — в src/plat-pending,
-# их проект платы пока собирает у себя; см. src/plat-pending/README.md.
-CORE_MODS := status util json mux ring store event
+# (vrec, pipe, record, npu, photo, light, audio), пока живут в проекте платы V851SE и
+# переносятся сюда по одному; см. src/plat-pending/README.md.
+#
+# conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
+# board_frame_sizes), поэтому своих констант он не держит — см. include/core/defaults.h.
+CORE_MODS := status util json mux ring store event conf
 # Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
 CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)

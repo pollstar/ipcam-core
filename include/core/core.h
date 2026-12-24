@@ -48,6 +48,7 @@ struct vrec_cfg {
 #endif
 #if FEAT_ZOOM
     int zoom, zoom_ratio, zoom_limit, zoom_x, zoom_y, ae_trace;
+    int photo_zoom;                     /* фото основного сенсора с зумом, как видео (photo.c) */
 #endif
 #if FEAT_NPU
     int npu, npu_rate, npu_thr, npu_photo;
