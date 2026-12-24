@@ -1,9 +1,9 @@
 /*
- * OSD (ROADMAP_SD 5.28): дата, время, свой текст и состояние видео на картинке — регион OVERLAY_RGN MPP
- * на канале кодера.
+ * OSD (ROADMAP_SD 5.28): дата, время, свой текст и состояние видео на картинке — наложение на канале кодера
+ * (hal_overlay_*).
  *
  * Картинку накладывает кодер (VE) при кодировании кадра, CPU на кадр не тратится: раз в секунду поток OSD
- * рисует строки в буфер ARGB1555 и отдаёт его AW_MPI_RGN_SetBitMap, кодер копирует буфер к себе (cedarc
+ * рисует строки в буфер ARGB1555 и отдаёт его hal_overlay_update, кодер копирует буфер к себе (на V851SE —
  * updateOverlayParam). Регион свой на каждый канал (H.264 main и gun, JPEG фото): у каналов разный размер
  * кадра, шрифт под него и свои значения (разрешение, битрейт, файл).
  *
@@ -12,10 +12,12 @@
  *   за последнюю секунду, kbps — битрейт за последнюю секунду, rec — запись: REC (пишется файл), WAIT (запись
  *   по событию, людей нет; или запись остановлена, раздел полон), NOREC (запись выключена), file — имя файла.
  * Строка 1 — time и text, строка 2 — остальное. Пустая строка не рисуется.
- *   boxes — рамки людей от NPU (npu.c) на каждом сенсоре: регионы ORL_RGN на его VI (до 8, красные).
- *   Их рисует сам VIPP в свой выходной кадр, поэтому рамки и в H.264, и на фото, и до GDC-зума кодера: рамка
- *   увеличивается вместе с картинкой. Кадр NPU — весь кадр сенсора с тем же поворотом, доли кадра от NPU
- *   переводятся в пиксели основного кадра как есть. Поворот (mirror/flip VIPP) драйвер учитывает сам.
+ *   boxes — рамки людей от NPU (npu.c) на каждом сенсоре: контуры на его VI (до BOX_MAX, hal_box_set).
+ *   Где платформа умеет контуры (V851SE: ORL_RGN в VIPP), их рисует само железо в выходной кадр VI, поэтому
+ *   рамки и в H.264, и на фото, и до GDC-зума кодера: рамка увеличивается вместе с картинкой, а поворот
+ *   (mirror/flip) драйвер учитывает сам. Где не умеет (ST426), hal_box_set даёт -1 и рамки рисуются обычным
+ *   наложением на канале кодера — тогда они не попадают на фото и не едут за зумом.
+ *   Кадр NPU — весь кадр сенсора с тем же поворотом, доли кадра от NPU переводятся в точки кадра VI как есть.
  *   Нет людей — последние рамки держатся BOX_HOLD с (детекция на 3 прогонах в секунду мигает).
  *
  * Настройки свои у каждого сенсора: osd, osd_items, osd_text, osd_time_fmt, osd_pos — основной, те же с gun_ — gun
@@ -24,8 +26,7 @@
  * и удаляет (так делает HTTP API). Регионы сенсора, у которого что-то поменялось, пересоздаются под новый размер.
  * Отладка: boxes_test=x0,y0,x1,y1 (доли кадра) — рамка на 5 с, без NPU.
  *
- * Ограничения MPP (mpi_venc.c checkRegionValidForVenc): размер и позиция региона кратны 16, формат пикселей
- * один на канал. ARGB1555 с mFgAlpha != mBgAlpha — попиксельная альфа: бит 15 = 1 — пиксель виден, 0 — прозрачен.
+ * Размер и позиция региона кратны 16 (align16, floor16) — требование платформ, см. hal_overlay.h.
  * Текст белый с чёрной обводкой в 1 пиксель: читается и на белой стене, и в ИК.
  *
  * Блокировки: os.mtx не держится, пока вызывается vrec_osd_info (та берёт g_smtx из core.h, а status_write
@@ -40,11 +41,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#include <mm_common.h>
-#include <mm_comm_region.h>
-#include <mpi_region.h>
-
 #include "core/ipcam.h"
+#include "hal/hal_overlay.h"
 #include "osd_font.h"
 
 #define OSD_CMD "/tmp/vrec.osd"
@@ -65,27 +63,27 @@ static const char *const item_names[] = { "time", "text", "res", "fps", "kbps", 
 #define NITEMS (sizeof(item_names) / sizeof(item_names[0]))
 static const char *const pos_names[] = { "tl", "tr", "bl", "br" };
 
+#define MASK_REG 48                     /* прямоугольников маски на канал (предел платформы) */
+
 struct ovl {
     int known, on;                      /* known — канал есть (osd_attach), on — регион создан */
+    int hd;                             /* дескриптор наложения от hal_overlay_create; -1 — нет */
     int ch, src, w, h;                  /* src — конвейер (vrec_osd_info), w x h — кадр */
     int x, y, bw, bh, nch;              /* регион и сколько символов помещается в строку */
     const struct osd_font *f;
     uint16_t *buf;
     char last[OSD_LINES][OSD_LINE_MAX]; /* нарисованные строки: не трогать регион без изменений */
     int zoomed;                         /* канал с GDC-зумом основного сенсора: маски — через кроп */
-    int ncov;                           /* создано регионов масок (COVER_RGN, пул) */
-    int cshown[48], cx[48], cy[48], cw[48], chh[48];  /* регион i: показан, где (пиксели кадра канала) */
-    int cdirty;                         /* регион маски не создан или не переставлен: masks_follow повторит */
+    int ncov;                           /* сколько прямоугольников маски стоит сейчас */
+    int cx[MASK_REG], cy[MASK_REG], cw[MASK_REG], chh[MASK_REG];  /* где они (пиксели кадра канала) */
+    int cdirty;                         /* маска не поставлена: masks_follow повторит */
     int cfail;                          /* неудачных covers_sync подряд: в лог — первая; после MASK_FAST_TRIES —
                                          * повтор раз в секунду, а не каждые MASK_MOVE_US */
     double ctry_t;                      /* последний covers_sync */
 };
 
 #define MASK_MAX 4                      /* фигур на конвейер */
-#define MASK_REG 48                     /* регионов масок на канал */
 #define SHAPE_PTS 8                     /* вершин многоугольника */
-#define MASK_HANDLE_BASE 300            /* регион i масок канала ch — MASK_HANDLE_BASE + ch * MASK_REG + i */
-#define MASK_COLOR 0x000000             /* чёрный. Кодер берёт его как RGB: 0x108080 (чёрный в YUV) вышел бирюзовым */
 
 struct shape {
     int n;                              /* вершин; прямоугольник — 4 */
@@ -107,14 +105,13 @@ struct maskset {
     char str[384];                      /* как в vrec.conf */
 };
 
-#define BOX_HANDLE_BASE 200             /* рамка i конвейера src — BOX_HANDLE_BASE + src * BOX_MAX + i */
-#define BOX_MAX 8
+#define BOX_MAX 8                       /* рамок на конвейер: больше драйверы не берут, да и сцены такой нет */
 #define BOX_HOLD 1.0                    /* с: держать рамки без новых детекций */
-#define BOX_COLOR 0xFF2020              /* RGB, драйвер переводит в YUV */
 
 struct boxes {
-    int on, src, vipp, w, h;            /* on — регионы созданы на VI; src — конвейер (0 main, 1 gun) */
-    int shown[BOX_MAX];                 /* сейчас показана; x, y, bw, bh — где */
+    int on, src, vipp, w, h;            /* on — рамки заведены на VI; src — конвейер (0 main, 1 gun) */
+    int hw;                             /* платформа умеет контуры (hal_box_set); 0 — рисуем наложением */
+    int n;                              /* сейчас показано рамок; x, y, bw, bh — где (точки кадра VI) */
     int x[BOX_MAX], y[BOX_MAX], bw[BOX_MAX], bh[BOX_MAX];
     double last_seen;
 };
@@ -371,8 +368,6 @@ static void draw_line(struct ovl *o, const char *s, int top, int right)
 
 static int push(struct ovl *o, char lines[OSD_LINES][OSD_LINE_MAX])
 {
-    BITMAP_S bmp;
-    ERRORTYPE ret;
     int top = OSD_PAD;
 
     for (int i = 0; i < o->bw * o->bh; i++)
@@ -381,14 +376,8 @@ static int push(struct ovl *o, char lines[OSD_LINES][OSD_LINE_MAX])
         draw_line(o, lines[l], top, os.c[o->src].pos & 1);
         top += o->f->h + OSD_GAP;
     }
-    memset(&bmp, 0, sizeof(bmp));
-    bmp.mPixelFormat = MM_PIXEL_FORMAT_RGB_1555;
-    bmp.mWidth = o->bw;
-    bmp.mHeight = o->bh;
-    bmp.mpData = o->buf;
-    ret = AW_MPI_RGN_SetBitMap(OSD_HANDLE_BASE + o->ch, &bmp);
-    if (ret != SUCCESS) {
-        msg("osd: venc %d: AW_MPI_RGN_SetBitMap failed 0x%x", o->ch, ret);
+    if (hal_overlay_update(o->hd, o->buf, o->bw, o->bh)) {
+        msg("osd: venc %d: hal_overlay_update failed", o->ch);
         return -1;
     }
     memcpy(o->last, lines, sizeof(o->last));
@@ -397,12 +386,10 @@ static int push(struct ovl *o, char lines[OSD_LINES][OSD_LINE_MAX])
 
 static void unbuild(struct ovl *o)
 {
-    MPP_CHN_S chn = { MOD_ID_VENC, 0, o->ch };
-
     if (!o->on)
         return;
-    AW_MPI_RGN_DetachFromChn(OSD_HANDLE_BASE + o->ch, &chn);
-    AW_MPI_RGN_Destroy(OSD_HANDLE_BASE + o->ch);
+    hal_overlay_destroy(o->hd);
+    o->hd = -1;
     free(o->buf);
     o->buf = NULL;
     o->on = 0;
@@ -411,11 +398,6 @@ static void unbuild(struct ovl *o)
 /* Создать регион под строки lines (уже посчитаны без os.mtx). Под os.mtx. */
 static int build(struct ovl *o, char lines[OSD_LINES][OSD_LINE_MAX])
 {
-    RGN_ATTR_S ra;
-    RGN_CHN_ATTR_S ca;
-    MPP_CHN_S chn = { MOD_ID_VENC, 0, o->ch };
-    RGN_HANDLE hd = OSD_HANDLE_BASE + o->ch;
-    ERRORTYPE ret;
     const struct osd_cfg *c = &os.c[o->src];
     int n[OSD_LINES], nl, wmax;
 
@@ -442,35 +424,16 @@ static int build(struct ovl *o, char lines[OSD_LINES][OSD_LINE_MAX])
     pack(lines);
     memset(o->last, 0, sizeof(o->last));
 
-    memset(&ra, 0, sizeof(ra));
-    ra.enType = OVERLAY_RGN;
-    ra.unAttr.stOverlay.mPixelFmt = MM_PIXEL_FORMAT_RGB_1555;
-    ra.unAttr.stOverlay.mSize.Width = o->bw;
-    ra.unAttr.stOverlay.mSize.Height = o->bh;
-    ret = AW_MPI_RGN_Create(hd, &ra);
-    if (ret != SUCCESS) {
-        msg("osd: venc %d: AW_MPI_RGN_Create(%u) failed 0x%x", o->ch, hd, ret);
+    o->hd = hal_overlay_create(HAL_OVL_VENC, o->ch, o->x, o->y, o->bw, o->bh);
+    if (o->hd < 0) {
+        msg("osd: venc %d: hal_overlay_create(%dx%d at %d,%d) failed", o->ch, o->bw, o->bh, o->x, o->y);
         goto fail;
     }
-    if (push(o, lines)) {               /* до attach: без картинки MPP регион не рисует (mbDraw) */
-        AW_MPI_RGN_Destroy(hd);
-        goto fail;
-    }
-    memset(&ca, 0, sizeof(ca));
-    ca.bShow = TRUE;
-    ca.enType = OVERLAY_RGN;
-    ca.unChnAttr.stOverlayChn.stPoint.X = o->x;
-    ca.unChnAttr.stOverlayChn.stPoint.Y = o->y;
-    ca.unChnAttr.stOverlayChn.mLayer = 0;
-    ca.unChnAttr.stOverlayChn.mFgAlpha = 0x80;      /* != mBgAlpha: попиксельная альфа (бит 15) */
-    ca.unChnAttr.stOverlayChn.mBgAlpha = 0;
-    ca.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.Width = 16;
-    ca.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.Height = 16;
-    ca.unChnAttr.stOverlayChn.stInvertColor.bInvColEn = FALSE;
-    ret = AW_MPI_RGN_AttachToChn(hd, &chn, &ca);
-    if (ret != SUCCESS) {
-        msg("osd: venc %d: AW_MPI_RGN_AttachToChn failed 0x%x", o->ch, ret);
-        AW_MPI_RGN_Destroy(hd);
+    /* Картинку класть сразу после заведения: пустой регион платформа может не рисовать вовсе
+     * (у MPP Allwinner это mbDraw — attach без SetBitMap даёт пустое место, а не прозрачность). */
+    if (push(o, lines)) {
+        hal_overlay_destroy(o->hd);
+        o->hd = -1;
         goto fail;
     }
     o->on = 1;
@@ -694,69 +657,41 @@ static int mask_rects(const struct ovl *o, int r[][4])
     return MASK_REG;
 }
 
-static void cover_attr(RGN_CHN_ATTR_S *ca, int show, int x, int y, int w, int h)
-{
-    memset(ca, 0, sizeof(*ca));
-    ca->bShow = show ? TRUE : FALSE;
-    ca->enType = COVER_RGN;
-    ca->unChnAttr.stCoverChn.enCoverType = AREA_RECT;
-    ca->unChnAttr.stCoverChn.stRect.X = x;
-    ca->unChnAttr.stCoverChn.stRect.Y = y;
-    ca->unChnAttr.stCoverChn.stRect.Width = w;
-    ca->unChnAttr.stCoverChn.stRect.Height = h;
-    ca->unChnAttr.stCoverChn.mColor = MASK_COLOR;
-    ca->unChnAttr.stCoverChn.mLayer = 0;
-}
-
-/* Привести регионы масок канала к маскам и кропу. Под os.mtx. Регионы — пул: нужно больше — создаются, меньше —
- * лишние прячутся (bShow = FALSE), удаляются только в covers_unbuild. Меняется только то, что изменилось. */
+/* Привести маски канала к маскам и кропу. Под os.mtx.
+ *
+ * Весь список уходит одним hal_mask_set: пул регионов, который был здесь раньше (создать,
+ * спрятать лишние, переставить изменившиеся), — особенность MPP Allwinner, где каждый
+ * прямоугольник отдельный COVER_RGN. У HAL это один вызов, поэтому пул выродился в сравнение
+ * «список не изменился — не дёргать платформу». */
 static void covers_sync(struct ovl *o)
 {
-    MPP_CHN_S chn = { MOD_ID_VENC, 0, o->ch };
-    RGN_ATTR_S ra;
-    RGN_CHN_ATTR_S ca;
-    ERRORTYPE ret;
     int r[MASK_REG + 1][4], n = mask_rects(o, r), bad = 0;
-    char why[80] = "";
+    int rects[MASK_REG * 4];
+    int same = (n == o->ncov);
 
-    for (int i = 0; i < n || i < o->ncov; i++) {
-        int hd = MASK_HANDLE_BASE + o->ch * MASK_REG + i, show = i < n;
-        int x = show ? r[i][0] : o->cx[i], y = show ? r[i][1] : o->cy[i];
-        int w = show ? r[i][2] - r[i][0] : o->cw[i], h = show ? r[i][3] - r[i][1] : o->chh[i];
+    for (int i = 0; i < n; i++) {
+        int x = r[i][0], y = r[i][1], w = r[i][2] - r[i][0], h = r[i][3] - r[i][1];
 
-        if (i >= o->ncov) {             /* новый регион пула */
-            memset(&ra, 0, sizeof(ra));
-            ra.enType = COVER_RGN;
-            if ((ret = AW_MPI_RGN_Create(hd, &ra)) != SUCCESS) {
-                snprintf(why, sizeof(why), "region %d: AW_MPI_RGN_Create failed 0x%x", i, ret);
-                bad = 1;                    /* часть маски не закрыта: повторить и при стоящей голове */
-                break;
-            }
-            cover_attr(&ca, 1, x, y, w, h);
-            if ((ret = AW_MPI_RGN_AttachToChn(hd, &chn, &ca)) != SUCCESS) {
-                snprintf(why, sizeof(why), "region %d: AW_MPI_RGN_AttachToChn failed 0x%x", i, ret);
-                AW_MPI_RGN_Destroy(hd);
-                bad = 1;
-                break;
-            }
-            o->ncov = i + 1;
-        } else if (show == o->cshown[i] && (!show || (x == o->cx[i] && y == o->cy[i] && w == o->cw[i] &&
-                                                      h == o->chh[i]))) {
-            continue;
-        } else {
-            cover_attr(&ca, show, x, y, w, h);
-            if ((ret = AW_MPI_RGN_SetDisplayAttr(hd, &chn, &ca)) != SUCCESS) {
-                if (!bad)               /* регион остался на старом месте: повторить (маски едут за головой) */
-                    snprintf(why, sizeof(why), "region %d: AW_MPI_RGN_SetDisplayAttr failed 0x%x", i, ret);
-                bad = 1;
-                continue;
-            }
+        if (same && (x != o->cx[i] || y != o->cy[i] || w != o->cw[i] || h != o->chh[i]))
+            same = 0;
+        rects[i * 4] = x;
+        rects[i * 4 + 1] = y;
+        rects[i * 4 + 2] = w;
+        rects[i * 4 + 3] = h;
+    }
+    if (same && !o->cdirty)
+        return;                         /* ничего не поменялось: платформу не трогаем */
+
+    if (hal_mask_set(o->ch, rects, n)) {
+        bad = 1;                        /* часть маски не закрыта: повторить и при стоящей голове */
+    } else {
+        for (int i = 0; i < n; i++) {
+            o->cx[i] = rects[i * 4];
+            o->cy[i] = rects[i * 4 + 1];
+            o->cw[i] = rects[i * 4 + 2];
+            o->chh[i] = rects[i * 4 + 3];
         }
-        o->cshown[i] = show;
-        o->cx[i] = x;
-        o->cy[i] = y;
-        o->cw[i] = w;
-        o->chh[i] = h;
+        o->ncov = n;
     }
     /* Неудача — повтор (masks_retry): первые MASK_FAST_TRIES — каждые MASK_MOVE_US, дальше раз в секунду; в лог —
      * первая неудача серии и восстановление. */
@@ -764,31 +699,25 @@ static void covers_sync(struct ovl *o)
     o->ctry_t = now_sec();
     if (bad) {
         if (!o->cfail)
-            msg("osd: venc %d: mask %s (will retry)", o->ch, why);
+            msg("osd: venc %d: hal_mask_set(%d rects) failed (will retry)", o->ch, n);
         o->cfail++;
     } else if (o->cfail) {
-        msg("osd: venc %d: mask regions in place after %d failed tries", o->ch, o->cfail);
+        msg("osd: venc %d: mask in place after %d failed tries", o->ch, o->cfail);
         o->cfail = 0;
     }
 }
 
 static void covers_unbuild(struct ovl *o)
 {
-    MPP_CHN_S chn = { MOD_ID_VENC, 0, o->ch };
-
-    for (int i = 0; i < o->ncov; i++) {
-        AW_MPI_RGN_DetachFromChn(MASK_HANDLE_BASE + o->ch * MASK_REG + i, &chn);
-        AW_MPI_RGN_Destroy(MASK_HANDLE_BASE + o->ch * MASK_REG + i);
-    }
+    if (o->ncov)
+        hal_mask_set(o->ch, NULL, 0);   /* n == 0 — снять все */
     o->ncov = 0;
 }
 
 static void covers_report(const struct ovl *o)
 {
-    int n = 0;
+    int n = o->ncov;                    /* поставленные прямоугольники: пряток больше нет, список атомарный */
 
-    for (int i = 0; i < o->ncov; i++)
-        n += o->cshown[i];
     if (os.mk[o->src].n)
         msg("osd: venc %d: %d privacy masks -> %d regions%s", o->ch, os.mk[o->src].n, n,
             o->zoomed ? " (follow zoom)" : "");
@@ -829,7 +758,7 @@ void osd_mask_ptz(float kx, float ky, float vmax)
     os.unknown = kx || ky;              /* до первого известного положения маски с @ закрывают весь кадр */
 }
 
-/* Регион маски не создан или не переставлен (MPP отказал) — повторить, на любом сенсоре и без @. 1 — такой канал
+/* Маска не поставлена (платформа отказала) — повторить, на любом сенсоре и без @. 1 — такой канал
  * остался: звать снова через MASK_MOVE_US. */
 static int masks_retry(void)
 {
@@ -965,6 +894,7 @@ int osd_attach(int ch, int src, int w, int h, int zoomed)
     unbuild(o);
     covers_unbuild(o);
     memset(o, 0, sizeof(*o));
+    o->hd = -1;                         /* 0 — годный дескриптор, пустым он быть не может */
     o->known = 1;
     o->ch = ch;
     o->src = src;
@@ -978,7 +908,7 @@ int osd_attach(int ch, int src, int w, int h, int zoomed)
     return rc;
 }
 
-/* До AW_MPI_VENC_DestroyChn: иначе в MPP остаётся привязка региона к удалённому каналу. */
+/* До удаления канала кодера: иначе у платформы остаётся привязка наложения к несуществующему каналу. */
 void osd_detach(int ch)
 {
     if (ch < 0 || ch >= OSD_MAX_CH)
@@ -990,13 +920,16 @@ void osd_detach(int ch)
     pthread_mutex_unlock(&os.mtx);
 }
 
-/* Канал ch завис (кодер JPEG держит кадр, photo.c): забыть его без вызовов RGN — они могли бы ждать кодер под os.mtx
- * и остановить OSD всех каналов. Регионы остаются в MPP до выхода процесса. */
+/* Канал ch завис (кодер JPEG держит кадр, photo.c): забыть его, ничего на платформе не вызывая (hal_overlay_forget) —
+ * вызов мог бы ждать кодер под os.mtx и остановить OSD всех каналов. Регион живёт до выхода процесса. */
 void osd_forget(int ch)
 {
     if (ch < 0 || ch >= OSD_MAX_CH)
         return;
     pthread_mutex_lock(&os.mtx);
+    if (os.ov[ch].hd >= 0)
+        hal_overlay_forget(os.ov[ch].hd);   /* платформу не зовём: только отпускаем дескриптор */
+    os.ov[ch].hd = -1;
     free(os.ov[ch].buf);
     os.ov[ch].buf = NULL;
     os.ov[ch].on = 0;
@@ -1005,36 +938,24 @@ void osd_forget(int ch)
     pthread_mutex_unlock(&os.mtx);
 }
 
-/* ---------- рамки людей: ORL_RGN на VI каждого сенсора ---------- */
+/* ---------- рамки людей: контуры на VI каждого сенсора ---------- */
 
-static int box_handle(const struct boxes *b, int i) { return BOX_HANDLE_BASE + b->src * BOX_MAX + i; }
+/* Толщина линии. V851SE: драйвер рисует 2 * (thick + 1) пикселя, то есть 1 -> 4 px, 2 -> 6 px; на кадре ниже
+ * 1000 строк четырёх пикселей довольно. Платформы без контурного примитива рисуют ровно столько пикселей,
+ * сколько просили, поэтому тонкая рамка на большом кадре не теряется. */
+static int box_thick(int h) { return h >= 1000 ? 2 : 1; }
 
-static void box_attr(RGN_CHN_ATTR_S *ca, int show, int x, int y, int w, int h, int thick)
-{
-    memset(ca, 0, sizeof(*ca));
-    ca->bShow = show ? TRUE : FALSE;
-    ca->enType = ORL_RGN;
-    ca->unChnAttr.stOrlChn.enAreaType = AREA_RECT;
-    ca->unChnAttr.stOrlChn.stRect.X = x;
-    ca->unChnAttr.stOrlChn.stRect.Y = y;
-    ca->unChnAttr.stOrlChn.stRect.Width = w;
-    ca->unChnAttr.stOrlChn.stRect.Height = h;
-    ca->unChnAttr.stOrlChn.mColor = BOX_COLOR;
-    ca->unChnAttr.stOrlChn.mThick = thick;
-    ca->unChnAttr.stOrlChn.mLayer = 0;
-}
-
-static int box_thick(int h) { return h >= 1000 ? 2 : 1; }  /* линия в драйвере — 2 * (thick + 1) px */
-
-/* Регионы рамок на VI vipp (virchn 0) конвейера src, кадр w x h. После AW_MPI_VI_EnableVirChn. */
+/* Завести рамки на VI vipp (virchn 0) конвейера src, кадр w x h. Зовётся после включения виртуального канала VI.
+ *
+ * hal_box_set здесь нужен только чтобы узнать, умеет ли платформа контуры: пустой список (n == 0) ничего не
+ * рисует, но платформа, у которой примитива нет, сразу вернёт -1. Ответ запоминаем в b->hw: платформа своего
+ * мнения по ходу не меняет, спрашивать её на каждом прогоне NPU незачем.
+ *
+ * -1 от hal_box_set — не ошибка заведения: рамки тогда рисует общий код обычным наложением (как маски на
+ * платформах без COVER_RGN), поэтому возвращаем 0 и в обоих случаях. */
 int osd_attach_vi(int src, int vipp, int w, int h)
 {
     struct boxes *b;
-    MPP_CHN_S chn = { MOD_ID_VIU, vipp, 0 };
-    RGN_ATTR_S ra;
-    RGN_CHN_ATTR_S ca;
-    ERRORTYPE ret;
-    int i;
 
     if (src < 0 || src > 1)
         return -1;
@@ -1049,31 +970,11 @@ int osd_attach_vi(int src, int vipp, int w, int h)
     b->vipp = vipp;
     b->w = w;
     b->h = h;
-    for (i = 0; i < BOX_MAX; i++) {
-        memset(&ra, 0, sizeof(ra));
-        ra.enType = ORL_RGN;
-        if ((ret = AW_MPI_RGN_Create(box_handle(b, i), &ra)) != SUCCESS) {
-            msg("osd: boxes: AW_MPI_RGN_Create(%d) failed 0x%x", box_handle(b, i), ret);
-            break;
-        }
-        box_attr(&ca, 0, 0, 0, 64, 64, box_thick(h));
-        if ((ret = AW_MPI_RGN_AttachToChn(box_handle(b, i), &chn, &ca)) != SUCCESS) {
-            msg("osd: boxes: vipp %d: AW_MPI_RGN_AttachToChn failed 0x%x", vipp, ret);
-            AW_MPI_RGN_Destroy(box_handle(b, i));
-            break;
-        }
-    }
-    if (i < BOX_MAX) {                  /* не все: снять созданные */
-        while (--i >= 0) {
-            AW_MPI_RGN_DetachFromChn(box_handle(b, i), &chn);
-            AW_MPI_RGN_Destroy(box_handle(b, i));
-        }
-        pthread_mutex_unlock(&os.mtx);
-        return -1;
-    }
+    b->hw = hal_box_set(HAL_OVL_VI, vipp, NULL, 0, box_thick(h)) == 0;
     b->on = 1;
     pthread_mutex_unlock(&os.mtx);
-    msg("osd: boxes: vipp %d %dx%d, %d ORL regions", vipp, w, h, BOX_MAX);
+    msg("osd: boxes: vipp %d %dx%d, up to %d boxes, %s", vipp, w, h, BOX_MAX,
+        b->hw ? "drawn by hardware" : "no contour primitive, overlay fallback");
     return 0;
 }
 
@@ -1087,56 +988,60 @@ void osd_detach_vi(int src)
     b = &os.bx[src];
     pthread_mutex_lock(&os.mtx);
     if (b->on) {
-        MPP_CHN_S chn = { MOD_ID_VIU, b->vipp, 0 };
-
-        for (int i = 0; i < BOX_MAX; i++) {
-            AW_MPI_RGN_DetachFromChn(box_handle(b, i), &chn);
-            AW_MPI_RGN_Destroy(box_handle(b, i));
-        }
+        if (b->hw)
+            hal_box_set(HAL_OVL_VI, b->vipp, NULL, 0, box_thick(b->h));
         b->on = 0;
     }
     pthread_mutex_unlock(&os.mtx);
 }
 
-/* Показать n рамок (доли кадра x0, y0, x1, y1), остальные спрятать. Под os.mtx. Меняет только то, что изменилось:
- * каждый SetDisplayAttr — ioctl в VIPP со всеми рамками сразу. */
+/* Показать n рамок (доли кадра x0, y0, x1, y1), остальные снять. Под os.mtx.
+ *
+ * Весь список уходит одним hal_box_set — как и маски. Пересчёт долей в точки остаётся здесь: NPU отдаёт доли
+ * своего кадра, а кадр VI может быть другого размера, и округление до чётных координат — требование железа
+ * (нечётная координата в YUV420 попадает между точками цветности).
+ *
+ * Если прошлый список совпадает с новым, платформу не трогаем: NPU зовёт нас на каждом прогоне, а рамки
+ * стоящего человека не меняются. */
 static void boxes_apply(struct boxes *b, const float (*r)[4], int n)
 {
-    MPP_CHN_S chn = { MOD_ID_VIU, b->vipp, 0 };
-    RGN_CHN_ATTR_S ca;
+    int rects[BOX_MAX * 4];
     int thick = box_thick(b->h), min = 4 * (thick + 1);
+    int same = (n == b->n);
 
-    for (int i = 0; i < BOX_MAX; i++) {
-        int show = i < n, x = 0, y = 0, w = 0, h = 0;
+    for (int i = 0; i < n; i++) {
+        int x = (int)(r[i][0] * b->w) & ~1;
+        int y = (int)(r[i][1] * b->h) & ~1;
+        int w = ((int)(r[i][2] * b->w) - x) & ~1;
+        int h = ((int)(r[i][3] * b->h) - y) & ~1;
 
-        if (show) {
-            x = (int)(r[i][0] * b->w) & ~1;
-            y = (int)(r[i][1] * b->h) & ~1;
-            w = ((int)(r[i][2] * b->w) - x) & ~1;
-            h = ((int)(r[i][3] * b->h) - y) & ~1;
-            if (w < min)                /* драйвер так и так растянет до 2 * толщины */
-                w = min;
-            if (h < min)
-                h = min;
-            if (x + w > b->w)
-                x = (b->w - w) & ~1;
-            if (y + h > b->h)
-                y = (b->h - h) & ~1;
-        }
-        if (show == b->shown[i] && (!show || (x == b->x[i] && y == b->y[i] && w == b->bw[i] && h == b->bh[i])))
-            continue;
-        box_attr(&ca, show, show ? x : b->x[i], show ? y : b->y[i], show ? w : b->bw[i] ? b->bw[i] : 64,
-                 show ? h : b->bh[i] ? b->bh[i] : 64, thick);
-        if (AW_MPI_RGN_SetDisplayAttr(box_handle(b, i), &chn, &ca) != SUCCESS)
-            continue;
-        b->shown[i] = show;
-        if (show) {
-            b->x[i] = x;
-            b->y[i] = y;
-            b->bw[i] = w;
-            b->bh[i] = h;
-        }
+        if (w < min)                    /* рамка тоньше собственной линии не видна */
+            w = min;
+        if (h < min)
+            h = min;
+        if (x + w > b->w)               /* край кадра: двигаем, а не режем, иначе рамка станет уголком */
+            x = (b->w - w) & ~1;
+        if (y + h > b->h)
+            y = (b->h - h) & ~1;
+        if (same && (x != b->x[i] || y != b->y[i] || w != b->bw[i] || h != b->bh[i]))
+            same = 0;
+        rects[i * 4] = x;
+        rects[i * 4 + 1] = y;
+        rects[i * 4 + 2] = w;
+        rects[i * 4 + 3] = h;
     }
+    if (same)
+        return;
+
+    if (b->hw && hal_box_set(HAL_OVL_VI, b->vipp, rects, n, thick))
+        return;                         /* не приняла: список в b не трогаем, следующий прогон повторит */
+    for (int i = 0; i < n; i++) {
+        b->x[i] = rects[i * 4];
+        b->y[i] = rects[i * 4 + 1];
+        b->bw[i] = rects[i * 4 + 2];
+        b->bh[i] = rects[i * 4 + 3];
+    }
+    b->n = n;
 }
 
 /* npu.c, после каждого прогона: рамки людей в долях кадра NPU конвейера src (кадр сенсора целиком). */
@@ -1308,7 +1213,7 @@ static void *osd_thread(void *arg)
                 push(o, lines[i]);
         }
         pthread_mutex_unlock(&os.mtx);
-        fast = masks_follow();          /* после надписи; время — раньше (covers_sync — вызовы MPP) */
+        fast = masks_follow();          /* после надписи; время — раньше (covers_sync идёт в платформу) */
         /* Проснуться сразу после смены секунды (срок прошёл — сразу новая надпись); маски с @ — между делом опрашивать
          * голову. Остаток сна — по часам после каждого опроса: вычитание MASK_MOVE_US увело бы надпись за секунду. */
         while (!os.stop) {
@@ -1357,9 +1262,7 @@ void osd_json(FILE *f)
         json_str_kv(&j, keys[k][2], os.c[k].text);
         json_str_kv(&j, keys[k][3], os.c[k].time_fmt);
         json_str_kv(&j, keys[k][4], pos_names[os.c[k].pos]);
-        shown[k] = os.bx[k].on ? 0 : -1;
-        for (int i = 0; os.bx[k].on && i < BOX_MAX; i++)
-            shown[k] += os.bx[k].shown[i];
+        shown[k] = os.bx[k].on ? os.bx[k].n : -1;   /* -1 — рамки на этом конвейере не заведены */
     }
     json_int(&j, "regions", os.ov[0].on + os.ov[1].on + os.ov[2].on + os.ov[3].on);
     json_int(&j, "boxes", shown[0]);

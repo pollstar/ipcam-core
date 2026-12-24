@@ -45,11 +45,12 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (vrec, conf, pipe, record, npu, photo, osd, light, audio), — в src/plat-pending,
+# (vrec, conf, pipe, record, npu, photo, light, audio), — в src/plat-pending,
 # их проект платы пока собирает у себя; см. src/plat-pending/README.md.
 CORE_MODS := status util json mux ring store event
 # Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
+CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)
 CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),yolo)
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)

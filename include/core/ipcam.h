@@ -239,6 +239,7 @@ static inline void spk_talk(int who, const uint8_t *a, int n) { (void)who; (void
 
 /* ---------- osd.c: дата, время, текст и состояние видео на картинке ---------- */
 
+#if FEAT_OSD
 enum { OSD_TL, OSD_TR, OSD_BL, OSD_BR };   /* бит 0 — справа, бит 1 — снизу */
 enum { OSD_I_TIME = 1, OSD_I_TEXT = 2, OSD_I_RES = 4, OSD_I_FPS = 8, OSD_I_KBPS = 16, OSD_I_REC = 32, OSD_I_FILE = 64,
        OSD_I_BOXES = 128 };
@@ -277,6 +278,32 @@ void osd_detach_vi(int src);            /* до остановки VI конве
 void osd_boxes(int src, const float (*r)[4], int n); /* npu.c: рамки x0, y0, x1, y1 (доли кадра) конвейера src после прогона */
 void osd_json(FILE *f);                 /* объект для /tmp/vrec.json: настройки сейчас (меняются на ходу) */
 void vrec_osd_info(int src, struct osd_info *i);   /* record.c */
+#else
+/* Платы без наложения: conf.c разбирает те же ключи и не расходится между платами, но на картинку ничего
+ * не ложится. Разборщики строк живут в самой osd.c, поэтому здесь они тоже заглушены: настройка принимается
+ * как негодная (-1), и conf.c скажет об этом в лог ровно так же, как о любом неверном значении. */
+struct osd_cfg { int on, pos, items; char text[128], time_fmt[128]; };
+struct osd_info { int w, h, fps, kbps, rec; char file[48]; };
+static inline int osd_pos_parse(const char *s) { (void)s; return -1; }
+static inline int osd_items_parse(const char *s) { (void)s; return -1; }
+static inline int osd_text_check(const char *s) { (void)s; return -1; }
+static inline int osd_start(const struct osd_cfg c[2]) { (void)c; return 0; }
+static inline void osd_stop(void) {}
+static inline int osd_attach(int ch, int src, int w, int h, int zoomed)
+{ (void)ch; (void)src; (void)w; (void)h; (void)zoomed; return 0; }
+static inline int osd_mask_check(const char *s, int src) { (void)s; (void)src; return -1; }
+static inline void osd_masks_set(int src, const char *s) { (void)src; (void)s; }
+static inline void osd_mask_crop(int src, float x0, float y0, float x1, float y1)
+{ (void)src; (void)x0; (void)y0; (void)x1; (void)y1; }
+static inline void osd_mask_ptz(float kx, float ky, float vmax) { (void)kx; (void)ky; (void)vmax; }
+static inline void osd_detach(int ch) { (void)ch; }
+static inline void osd_forget(int ch) { (void)ch; }
+static inline int osd_attach_vi(int src, int vipp, int w, int h)
+{ (void)src; (void)vipp; (void)w; (void)h; return 0; }
+static inline void osd_detach_vi(int src) { (void)src; }
+static inline void osd_boxes(int src, const float (*r)[4], int n) { (void)src; (void)r; (void)n; }
+static inline void osd_json(FILE *f) { (void)f; }
+#endif
 
 
 /* ---------- zones.c: контроль зон — движение и объекты в многоугольниках ---------- */
