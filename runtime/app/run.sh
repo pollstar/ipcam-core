@@ -24,7 +24,7 @@ SUP=${APP_SUP:-/tmp/app.sup.pid}
 LOG=${APP_LOG:-/tmp/app.log}
 PATH=/tmp/bin:$PATH
 
-APP= ARGS= LIBS= RMMOD= RESTART=1 RESTART_DELAY=5 RESTART_MAX=5 RESTART_RESET=60
+APP= ARGS= LIBS= RMMOD= STOP_WAIT=5 RESTART=1 RESTART_DELAY=5 RESTART_MAX=5 RESTART_RESET=60
 if [ -f "$DIR/app.conf" ]; then
     tr -d '\r' < "$DIR/app.conf" > /tmp/app.conf && . /tmp/app.conf
 fi
@@ -129,10 +129,10 @@ stop() {
     pid=$(cat $PID)
     kill "$pid"
     i=0
-    while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt $((STOP_WAIT * 10)) ]; do sleep 0.1; i=$((i + 1)); done
     if kill -0 "$pid" 2>/dev/null; then
         kill -9 "$pid"
-        log "pid $pid did not stop in 5 s, killed"
+        log "pid $pid did not stop in $STOP_WAIT s, killed"
     else
         log "stopped pid $pid"
     fi

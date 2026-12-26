@@ -56,8 +56,8 @@ VREC_CONF   := /mnt/sdcard/custom/app/vrec.conf
 ```
 $ make core-info                       # ST426
 плата:    st426-8m
-функции:  PTZ NPU MOTION WIFI PHOTO RTSP OSD
-общие:    vrec conf status util json pipe record mux ring store event ptz npu yolo zones photo rtsp
+функции:  PTZ WIFI
+общие:    vrec pipe record status util json mux ring store event conf ptz
 
 $ make core-info BOARD_MK=.../v851se-board.mk
 плата:    v851se

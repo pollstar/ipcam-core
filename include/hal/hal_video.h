@@ -19,6 +19,7 @@
 #include "core/board.h"
 
 struct pipe;
+struct json;
 
 /* ---------- жизненный цикл подсистемы ---------- */
 
@@ -36,14 +37,26 @@ void hal_isp_load_cfg(const struct pipe *p, int ir_mode);
 
 /* ---------- кодер ---------- */
 
-int hal_venc_create(struct pipe *p);
+/*
+ * Порядок: hal_vi_start → hal_venc_create → hal_venc_start → кадры → hal_venc_stop → hal_venc_destroy →
+ * hal_vi_stop. Пуск отделён от создания, потому что кадры после него копятся, а забирает их поток, который
+ * к этому моменту должен вот-вот начаться; остановка — потому что наложение снимают с кодера, который уже
+ * не принимает кадры, но ещё жив. Каждая функция остановки безопасна и без своей пары: после неудачного
+ * старта общий код зовёт их все.
+ */
+int hal_venc_create(struct pipe *p);    /* канал кодера и связь захвата с ним */
+int hal_venc_start(struct pipe *p);     /* кадры пошли */
+void hal_venc_stop(struct pipe *p);
 void hal_venc_destroy(struct pipe *p);
 
-/* SPS/PPS готового кодера: в заголовок файла и в RTSP. Буфер принадлежит HAL. */
+/* SPS/PPS готового кодера (Annex-B): в заголовок файла, в RTSP и WebRTC. Зовётся после hal_venc_start; платформа,
+ * которая узнаёт их только из первого ключевого кадра, ждёт его там же. Буфер принадлежит HAL и живёт до
+ * hal_venc_destroy. -1 — заголовка (ещё) нет. */
 int hal_venc_header(const struct pipe *p, const void **data, unsigned *len);
 
 /* Один кадр из кодера. Блокирующий, с таймаутом; кадр состоит максимум из двух кусков
- * (кольцевой буфер мог завернуться), b == NULL — кусок один.
+ * (кольцевой буфер мог завернуться), b == NULL — кусок один. SPS и PPS в кадр не входят, даже если кодер
+ * шлёт их в потоке: перед ключевым кадром их ставит получатель, взяв у hal_venc_header.
  *   1  — кадр получен
  *   0  — таймаут, кадра нет (не ошибка)
  *  -1  — сбой кодера
@@ -51,7 +64,7 @@ int hal_venc_header(const struct pipe *p, const void **data, unsigned *len);
 struct hal_frame {
     const void *a; unsigned la;
     const void *b; unsigned lb;
-    uint64_t pts_us;
+    uint64_t pts_us;                    /* часы платформы: у Allwinner — монотонные, у Fullhan — свои, с уходом */
     int key;                            /* ключевой кадр (IDR) */
     void *priv;                         /* HAL кладёт сюда своё; общий код не трогает */
 };
@@ -60,6 +73,11 @@ void hal_venc_release(struct pipe *p, struct hal_frame *f);
 
 int hal_venc_request_idr(struct pipe *p);           /* следующий кадр — ключевой */
 int hal_venc_set_bitrate(struct pipe *p, int kbps); /* на ходу; -1 — платформа не умеет */
+
+/* ---------- состояние ---------- */
+
+/* Дописать в открытый объект /tmp/vrec.json свои ключи (json_obj, json_int, ...). Зовётся из любого потока. */
+void hal_video_json(struct json *j);
 
 /* ---------- снимок JPEG ---------- */
 

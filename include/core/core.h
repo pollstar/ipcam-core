@@ -84,7 +84,7 @@ extern struct vrec_cfg cfg;
  * 0 — основной, 1 — gun (только при FEAT_GUN).
  *
  * Платформенные дескрипторы (канал ISP, канал кодера, заголовок потока) лежат в hal_priv:
- * его заводит и читает только HAL, размер — в hal_pipe_priv_size().
+ * его заводит, читает и освобождает только HAL.
  */
 struct pipe {
     int id, vipp, width, height, fps, kbps, rot180, rec;
@@ -94,6 +94,9 @@ struct pipe {
 
     int isp_on;                         /* ISP запущен: профиль можно менять на ходу */
     int vipp_on, chn_on, venc_on, bound, recv_on, thread_on;
+    const void *hdr;                    /* SPS/PPS кодера (hal_venc_header), память HAL */
+    unsigned hdr_len;                   /* 0 — заголовка нет */
+
     int rtsp;                           /* id потока RTSP или -1 */
     int webrtc;                         /* id потока WebRTC или -1 */
 
@@ -129,6 +132,12 @@ static inline const char *pipe_name(const struct pipe *p)
 #ifndef VREC_CONF
 #define VREC_CONF "/media/custom/app/vrec.conf"
 #endif
+#ifndef PTZ_PRESETS
+#define PTZ_PRESETS "/media/custom/app/ptz.conf"    /* пресеты PTZ: пишет cgi-bin/api, ptz.c читает слот «boot» */
+#endif
+#ifndef PTZ_LAST
+#define PTZ_LAST "/media/custom/app/ptz.last"       /* последнее положение PTZ: переживает перезагрузку (ptz.c) */
+#endif
 
 int load_conf(const char *path, int must);
 int parse_args(int argc, char **argv, int *test);
@@ -144,8 +153,9 @@ void status_write(const char *state);
 /* ---------- pipe.c: конвейер как целое (общий; железо — через HAL) ---------- */
 
 void pipe_init(struct pipe *p, int id);
-int pipe_start(struct pipe *p);
-void pipe_stop(struct pipe *p);
+int pipe_start(struct pipe *p);         /* собрать: захват, кодер, наложение; кадры ещё не идут */
+int pipe_run(struct pipe *p);           /* пустить кадры; после него есть hdr */
+void pipe_stop(struct pipe *p);         /* разобрать всё, что успело собраться */
 int pipe_running(const struct pipe *p);
 
 /* ---------- record.c: поток кодера — кадры в RTSP, WebRTC и файлы ---------- */

@@ -15,6 +15,24 @@
 
 #include <stdint.h>
 
+#include "core/board.h"
+
+#if !FEAT_RTSP                          /* live555 в сборке нет: потока не будет, вызовы ничего не делают */
+struct ring;
+static inline int rtsp_start(int port, const char *auth) { (void)port; (void)auth; return -1; }
+static inline int rtsp_add(const char *path, const uint8_t *hdr, unsigned len, unsigned kbps)
+{ (void)path; (void)hdr; (void)len; (void)kbps; return -1; }
+static inline int rtsp_audio(int codec, unsigned rate) { (void)codec; (void)rate; return -1; }
+static inline void rtsp_push_audio(const uint8_t *p, unsigned len, uint64_t pts) { (void)p; (void)len; (void)pts; }
+static inline int rtsp_audio_clients(void) { return 0; }
+static inline int rtsp_run(void) { return -1; }
+static inline void rtsp_ring(int id, struct ring *r) { (void)id; (void)r; }
+static inline void rtsp_frame(int id, uint64_t pts) { (void)id; (void)pts; }
+static inline int rtsp_need_idr(int id) { (void)id; return 0; }
+static inline int rtsp_clients(int id) { (void)id; return 0; }
+static inline void rtsp_stop(void) {}
+#else
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,7 +42,7 @@ extern "C" {
 /* auth — "user:password" или NULL/"" (без авторизации). Возвращает 0 или -1 (порт занят и т.п.). */
 int rtsp_start(int port, const char *auth);
 
-/* hdr — SPS+PPS кодера в Annex-B (AW_MPI_VENC_GetH264SpsPpsInfo), нужен для SDP.
+/* hdr — SPS+PPS кодера в Annex-B (hal_venc_header), нужен для SDP.
  * Возвращает id потока (0, 1, ...) или -1 (нет SPS/PPS, путь занят). */
 int rtsp_add(const char *path, const uint8_t *hdr, unsigned hdr_len, unsigned kbps);
 
@@ -60,5 +78,7 @@ void rtsp_stop(void);
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* FEAT_RTSP */
 
 #endif

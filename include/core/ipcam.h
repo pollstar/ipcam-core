@@ -5,7 +5,8 @@
  *
  * Пришло из openipc_v851se/app/src/vrec/vrec.h. Отличия:
  *   — секции под FEAT_*: функции отсутствующей на плате подсистемы объявлены заглушками
- *     (static inline), так что вызывающий код не обкладывается #if;
+ *     (static inline), так что вызывающий код не обкладывается #if; заглушка *_json обязана
+ *     напечатать null — ключ перед ней уже стоит (json_raw), и пустое место ломает весь JSON;
  *   — ptz_* больше не упоминает TMI8150: чип — дело hal_ptz;
  *   — MotionSearch кодера заменён на карту движения от hal_motion (сетка та же).
  */
@@ -127,14 +128,13 @@ int npu_start(const struct npu_cfg *c); /* после запуска конве�
 void npu_stop(void);                    /* до остановки конвейеров */
 void npu_drop(int src);                 /* до остановки VI конвейера src на ходу (gun при нехватке памяти) */
 void npu_json(FILE *f, int src);        /* объект для /tmp/vrec.json: src 0 — "npu", 1 — "npu_gun" */
-void vrec_person_event(int src);        /* photo.c: люди появились в кадре конвейера src (из потока NPU) */
 void vrec_person_seen(int src);         /* event.c: люди в кадре src на этом прогоне (продлевает событие записи) */
 
 #else
 static inline int npu_start(const void *c) { (void)c; return 0; }
 static inline void npu_stop(void) {}
 static inline void npu_drop(int src) { (void)src; }
-static inline void npu_json(FILE *f, int src) { (void)f; (void)src; }
+static inline void npu_json(FILE *f, int src) { (void)src; fputs("null", f); }
 #endif
 
 /* ---------- ptz.c: поворот и наклон головы; моторы — hal_ptz ---------- */
@@ -209,7 +209,7 @@ struct mux;
 static inline int audio_rec_drain(struct mux *m, uint64_t upto) { (void)m; (void)upto; return 0; }
 static inline int audio_start(const struct audio_cfg *c) { (void)c; return 0; }
 static inline void audio_stop(void) {}
-static inline void audio_json(FILE *f) { (void)f; }
+static inline void audio_json(FILE *f) { fputs("null", f); }
 #endif
 
 /* ---------- speaker.c: динамик — подсказки, сирена, звуки из файлов ---------- */
@@ -302,21 +302,21 @@ static inline int osd_attach_vi(int src, int vipp, int w, int h)
 { (void)src; (void)vipp; (void)w; (void)h; return 0; }
 static inline void osd_detach_vi(int src) { (void)src; }
 static inline void osd_boxes(int src, const float (*r)[4], int n) { (void)src; (void)r; (void)n; }
-static inline void osd_json(FILE *f) { (void)f; }
+static inline void osd_json(FILE *f) { fputs("null", f); }
 #endif
 
 
 /* ---------- zones.c: контроль зон — движение и объекты в многоугольниках ---------- */
+
+#ifndef ZONES_CONF
+#define ZONES_CONF "/media/custom/app/zones.conf"
+#endif
 
 #if FEAT_MOTION
 /* Сетка карты движения: та же 16 x 9, что была у MotionSearch кодера Allwinner — ячейки целыми
  * макроблоками при всех размерах кадра. Чем карта посчитана, зоны не знают: её даёт hal_motion. */
 #define MS_COLS 16
 #define MS_ROWS 9
-#ifndef ZONES_CONF
-#define ZONES_CONF "/media/custom/app/zones.conf"
-#endif
-
 int zones_check(const char *path);      /* vrec -Z: проверить файл зон, JSON в stdout; 0 — годен */
 int zones_start(const char *conf, const char *presets, int rec_mode, float kx, float ky);   /* до конвейеров;
                                            kx, ky — сдвиг сцены в кадре на шаг pan/tilt (доли кадра) */
@@ -328,9 +328,7 @@ void zones_mute(int src, double sec);   /* кадр меняется сам (PTZ
 void zones_geom(int src, const float view[4], const float sensor[4]);   /* кроп кодера и кадр сенсора в долях кадра без зума */
 void zones_photo_done(int src, const char *path);   /* фото события снято (photo.c) */
 int zones_active(int src);              /* идёт событие хоть одной зоны конвейера src */
-void vrec_zone_photo(int src);          /* photo.c: начало события зоны — снять фото сенсора src */
 void vrec_zone_seen(int src);           /* event.c: событие зоны идёт — продлить запись по событию (rec_mode=2) */
-int vrec_zoom_grade(void);              /* zoom.c: ступень зума, на которой стоим; 0 — зума нет или идёт анимация */
 #else
 static inline int zones_check(const char *path) { (void)path; return 0; }
 static inline int zones_start(const char *c, const char *p, int r, float kx, float ky)
@@ -342,7 +340,6 @@ static inline void zones_motion(int src, const unsigned char *cells, int cols, i
 static inline void zones_boxes(int src, const float (*r)[4], int n) { (void)src; (void)r; (void)n; }
 static inline void zones_mute(int src, double sec) { (void)src; (void)sec; }
 static inline int zones_active(int src) { (void)src; return 0; }
-static inline void zones_json(FILE *f) { (void)f; }
 #endif
 
 /* ---------- light.c: подсветка — ИК, IR-cut, белый свет, день/ночь; железо — hal_light ---------- */
@@ -361,29 +358,69 @@ void light_stop(void);
 void light_json(FILE *f);
 #else
 enum { L_OFF, L_N };
+enum { g_light_cmd = 0 };               /* команды подсветки нет: SIGUSR2 ничего не делает */
 static inline int light_mode_idx(const char *m) { (void)m; return -1; }
 static inline void light_start(void) {}
 static inline void light_tick(void) {}
 static inline void light_command(void) {}
 static inline void light_motion(int n, int moving) { (void)n; (void)moving; }
 static inline void light_stop(void) {}
-static inline void light_json(FILE *f) { (void)f; }
+static inline void light_json(FILE *f) { fputs("null", f); }
+#endif
+
+/* ---------- zoom.c: зум основного конвейера ---------- */
+
+#if FEAT_ZOOM
+extern volatile sig_atomic_t g_zoom_cmd;    /* SIGUSR1: в /tmp/vrec.zoom новая ступень */
+void zoom_start(struct pipe *p);        /* после сборки основного конвейера: ступень из настроек */
+void zoom_stop(void);
+void zoom_command(void);                /* поток кодера: прочитать ступень из /tmp/vrec.zoom */
+int zoom_tick(void);                    /* поток кодера, раз в кадр: шаг анимации; 1 — нужен IDR */
+void zoom_json(FILE *f);                /* объект "zoom" для /tmp/vrec.json */
+int vrec_zoom_grade(void);              /* ступень зума, на которой стоим; 0 — зума нет или идёт анимация */
+#else
+enum { g_zoom_cmd = 0 };
+static inline void zoom_start(struct pipe *p) { (void)p; }
+static inline void zoom_stop(void) {}
+static inline void zoom_command(void) {}
+static inline int zoom_tick(void) { return 0; }
+static inline void zoom_json(FILE *f) { fputs("null", f); }
+static inline int vrec_zoom_grade(void) { return 0; }
 #endif
 
 /* ---------- photo.c: фото, миниатюры, снимки по HTTP ---------- */
 
+#if FEAT_PHOTO
 extern volatile sig_atomic_t g_photo_cmd;   /* SIGHUP: в /tmp/vrec.photo команда */
 int photo_start(void);                      /* поток фото, после конвейеров; -1 — не запустился */
 void photo_stop(void);
 int photo_stuck(void);                      /* кодер JPEG держит кадр VI: нужен перезапуск */
-int photo_exit_claim(void);
+int photo_exit_claim(void);                 /* 1 — выходить можно, 0 — выходит сторож зависшего фото */
 void photo_lock(void);
-int photo_trylock(void);
+int photo_trylock(void);                    /* 1 — замок взят */
 void photo_unlock(void);
 void video_thumb_request(const struct pipe *p, const char *video);
 void video_thumb_renamed(const struct pipe *p, const char *from, const char *to);
 void photo_json(FILE *f);
 void snap_json(FILE *f);
+void vrec_person_event(int src);        /* люди появились в кадре конвейера src (из потока NPU) */
+void vrec_zone_photo(int src);          /* начало события зоны — снять фото сенсора src */
+#else
+static inline int photo_start(void) { return 0; }
+static inline void photo_stop(void) {}
+static inline int photo_stuck(void) { return 0; }
+static inline int photo_exit_claim(void) { return 1; }
+static inline void photo_lock(void) {}
+static inline int photo_trylock(void) { return 1; }
+static inline void photo_unlock(void) {}
+static inline void video_thumb_request(const struct pipe *p, const char *v) { (void)p; (void)v; }
+static inline void video_thumb_renamed(const struct pipe *p, const char *from, const char *to)
+{ (void)p; (void)from; (void)to; }
+static inline void photo_json(FILE *f) { fputs("null", f); }
+static inline void snap_json(FILE *f) { fputs("null", f); }
+static inline void vrec_person_event(int src) { (void)src; }
+static inline void vrec_zone_photo(int src) { (void)src; }
+#endif
 
 /* ---------- event.c: окно события записи ---------- */
 

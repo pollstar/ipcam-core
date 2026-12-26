@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "core/core.h"
+#include "hal/hal_video.h"
 
 pthread_mutex_t g_smtx = PTHREAD_MUTEX_INITIALIZER;     /* поля struct pipe «под g_smtx», счётчики фото и снимков */
 
@@ -77,12 +78,11 @@ void status_write(const char *state)
         json_null(&j, "gun");
     }
     /* Модули печатают свои объекты сами. */
-    mpp_log_json(json_raw(&j, "mpp_log"));
+    hal_video_json(&j);                 /* ключи платформы: сенсор, журнал SDK, экспозиция */
     store_json(json_raw(&j, "storage"));
     photo_json(json_raw(&j, "photo"));
     snap_json(json_raw(&j, "snap"));
     audio_json(json_raw(&j, "audio"));
-    sensor_json(json_raw(&j, "sensor"));
     npu_json(json_raw(&j, "npu"), 0);
     npu_json(json_raw(&j, "npu_gun"), 1);
     event_json(json_raw(&j, "event"));

@@ -37,6 +37,10 @@ BOARD_DEFS := $(foreach f,$(FEATURES),-DFEAT_$(f)=$(or $(FEAT_$(f)),0)) \
 ifdef VREC_CONF
 BOARD_DEFS += -DVREC_CONF='"$(VREC_CONF)"'
 endif
+ifdef VREC_CONF
+# Файлы PTZ лежат рядом с настройками: туда же их кладёт cgi-bin/api.
+BOARD_DEFS += -DPTZ_PRESETS='"$(dir $(VREC_CONF))ptz.conf"' -DPTZ_LAST='"$(dir $(VREC_CONF))ptz.last"'
+endif
 ifdef ZONES_CONF
 BOARD_DEFS += -DZONES_CONF='"$(ZONES_CONF)"'
 endif
@@ -45,12 +49,12 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (vrec, pipe, record, npu, photo, light, audio), пока живут в проекте платы V851SE и
+# (npu, photo, light, audio, zoom), пока живут в проекте платы V851SE и
 # переносятся сюда по одному; см. src/plat-pending/README.md.
 #
 # conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
 # board_frame_sizes), поэтому своих констант он не держит — см. include/core/defaults.h.
-CORE_MODS := status util json mux ring store event conf
+CORE_MODS := vrec pipe record status util json mux ring store event conf
 # Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
 CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)

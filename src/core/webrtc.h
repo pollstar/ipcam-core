@@ -15,6 +15,23 @@
 
 #include <stdint.h>
 
+#include "core/board.h"
+
+#if !FEAT_WEBRTC
+static inline int webrtc_start(int port) { (void)port; return -1; }
+static inline int webrtc_add(const char *name, const uint8_t *hdr, unsigned len)
+{ (void)name; (void)hdr; (void)len; return -1; }
+static inline void webrtc_audio(int on) { (void)on; }
+static inline void webrtc_push_audio(const int16_t *pcm, unsigned n, uint64_t pts, unsigned rate)
+{ (void)pcm; (void)n; (void)pts; (void)rate; }
+static inline int webrtc_run(void) { return -1; }
+static inline void webrtc_push(int id, const uint8_t *p, unsigned len, uint64_t pts, int key)
+{ (void)id; (void)p; (void)len; (void)pts; (void)key; }
+static inline int webrtc_need_idr(int id) { (void)id; return 0; }
+static inline int webrtc_clients(int id) { (void)id; return 0; }
+static inline void webrtc_stop(void) {}
+#else
+
 #define WEBRTC_DIR "/tmp/webrtc"
 #define WEBRTC_MAX_STREAMS 2
 
@@ -44,5 +61,7 @@ int webrtc_need_idr(int id);
 int webrtc_clients(int id);
 
 void webrtc_stop(void);
+
+#endif /* FEAT_WEBRTC */
 
 #endif
