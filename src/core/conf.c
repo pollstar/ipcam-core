@@ -231,9 +231,7 @@ static const struct opt opts[] = {
     { "ptz_tilt_steps",'6', T_INT, &cfg.ptz_tilt_steps, 50, 8000 },  /* полный ход tilt, шагов */
     { "ptz_pan_deg",'7', T_INT, &cfg.ptz_pan_deg, 10, 360 },    /* полный ход pan, градусов (для показа) */
     { "ptz_tilt_deg",'8', T_INT, &cfg.ptz_tilt_deg, 10, 360 },  /* полный ход tilt, градусов */
-    { "ptz_period",'9', T_INT, &cfg.ptz_period, 1, 255 },       /* парсер берёт 1..255 (старые vrec.conf), в работе — 155..159 (check_cfg): 0x9B..0x9F (~82..73 шага/с). Выше 0x9F
-        скорость немонотонна (0xA0 снова быстрый, PTZ.md); быстрее 155 оценка скорости для масок (vrec.c, 14000/период)
-        ниже реальной (~2300/((период&0x1F)+1) по замерам) — маска отстаёт при повороте; от 136 мотор теряет шаги */
+    { "ptz_period",'9', T_INT, &cfg.ptz_period, 1, 255 },       /* период шага в единицах платы; рабочий диапазон держит её hal_ptz.c */
 #endif
     { "container", '0', T_STR, cfg.container,  0, sizeof(cfg.container) },  /* ts | h264 (mux.c) */
     /* и цифры кончились */

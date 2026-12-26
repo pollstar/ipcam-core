@@ -1,19 +1,18 @@
 /*
- * PTZ: поворот и наклон головы (ROADMAP_SD 5.14, разбор чипа — ../../PTZ.md).
+ * PTZ: поворот и наклон головы. Моторы — hal_ptz.h, здесь только логика.
  *
- * Два шаговых мотора на TMI8150 по SPI (/dev/spidev3.0), EN/RESET чипа — GPIO224. Этот модуль — единственный
- * владелец чипа в vrec: импульс IR-cut (5.10, регистр 0x11) тоже идёт через tmi_ircut() под тем же мьютексом.
+ * HAL зовёт один поток PTZ, поэтому своей блокировки у него нет.
  *
- * Оси: pan — канал B (0x1X), 0x5 — по часовой; tilt — канал A (0x0X), 0x5 — вниз. Проверено на камере 2026-11-17.
- * Положение — в шагах от механического упора: pan 0 — упор против часовой, tilt 0 — нижний упор. Концевиков нет:
- * при старте хоминг — ход в упор с запасом (чип отсчитывает шаги и тогда, когда мотор стоит в упоре), затем выезд
- * в исходное. Положение хранится в /tmp/vrec.ptz.pos: после перезапуска vrec (EN чипа не сбрасывался) хоминга нет.
+ * Положение — в шагах от механического упора: pan 0 — левый, tilt 0 — нижний. Концевиков нет: при старте хоминг —
+ * ход в упор с запасом (шаги отсчитываются и тогда, когда мотор стоит в упоре), затем выезд в исходное. Положение
+ * хранится в /tmp/vrec.ptz.pos: после перезапуска vrec (драйвер моторов не сбрасывался) хоминга нет.
  * Перед каждым ходом файл помечается «moving»: процесс умер на ходу (kill -9, OOM, сторож 5.23) — положение
  * неизвестно, при старте хоминг. Последнее положение, где ось встала, пишется ещё и на карту (pc.last): после
  * хоминга (перезагрузка, смерть на ходу) голова едет в него. Исходное после хоминга: слот «boot» пресетов, иначе
  * последнее положение с карты, иначе середина.
- * Хоминг только этот, при старте: команды «home» нет. Мотор в упоре наводит помехи на MIPI, и на 25 fps (sensor.c)
- * VI терял кадры до перезапуска vrec (2 из 2, на 15 fps — 0 из 2, 2026-11-18); 25 fps ждёт конца хоминга (ptz_homing).
+ * Хоминг только этот, при старте: команды «home» нет. Моторы наводят помехи на MIPI, на ходу кадры теряются. На V851SE
+ * при 25 fps захват после хоминга не восстанавливался до перезапуска (2 из 2, на 15 fps — 0 из 2, 2026-11-18), поэтому
+ * там 25 fps ждёт конца хоминга (ptz_homing); на ST426 восстанавливается сам, как только мотор встал (2026-12-26).
  *
  * Команда: строка в /tmp/vrec.ptz (писать во временный файл и переименовывать), поток проверяет файл раз в 20 мс:
  *   goto <pan> <tilt>      абсолютное положение в шагах, -1 — ось не трогать
@@ -31,58 +30,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
-#include <linux/spi/spidev.h>
 
 #include "core/ipcam.h"
+#include "hal/hal_ptz.h"
 
-#define TMI_EN_GPIO 224                 /* PH0 */
-#define TMI_SPI "/dev/spidev3.0"
-#define TMI_HZ 500000
 #define PTZ_CMD "/tmp/vrec.ptz"
 #define PTZ_JSON "/tmp/vrec.ptz.json"
 #define PTZ_POS "/tmp/vrec.ptz.pos"
-#define CNT_MOD 0x2000                  /* счётчик позиции чипа — 13 бит */
-#define MAX_MOVE (CNT_MOD - 1)
 #define POLL_US 20000
 #define HOME_EXTRA_PCT 15               /* запас хода в упор при хоминге */
 #define MARGIN 3                        /* программный предел — столько шагов не доезжать до упора */
 
-/* регистры канала, смещение канала B — 0x10 */
-#define R_GLOBAL 0x02
-#define R_CLK 0x03
-#define R_CTRL 0x04                     /* 3 — стоп, 0x83 — старт; бит 7 — едет */
-#define R_MODE 0x05                     /* микрошаг (биты 6:4) | направление 0x5 / 0xA */
-#define R_PERIOD 0x06
-#define R_POS_LO 0x08
-#define R_POS_HI 0x09
-#define R_TGT_LO 0x0B
-#define R_TGT_HI 0x0C
-#define R_IRCUT 0x11
-
 enum { PAN, TILT };
 static const char *const ax_name[2] = { "pan", "tilt" };
-static const int ax_base[2] = { 0x10, 0x00 };
-static const int ax_plus05[2] = { 1, 0 };   /* «+» оси идёт режимом 0x5: pan по часовой — да, tilt вверх — нет */
 
 static struct ptz_cfg pc;
-static pthread_mutex_t tmi_mtx = PTHREAD_MUTEX_INITIALIZER;    /* транзакции SPI и tmi_fd */
-static int tmi_fd = -1;
-
 struct axis {
     int max;                            /* полный ход между упорами, шагов */
     int pos;                            /* положение, когда ось стоит; на ходу — начало хода */
     int target;
     int busy, n, plus;                  /* идёт ход на n шагов, plus — в сторону «+» */
-    int done;                           /* пройдено шагов (на ходу — по счётчику чипа) */
+    int done;                           /* пройдено шагов (на ходу — по счётчику HAL) */
 };
 static struct {
     struct axis ax[2];
     const char *state;                  /* off, homing, moving, idle, error */
     int homed, homing;                  /* homing: 1 — в упор, 2 — выезд в исходное */
-    int lost;                           /* сбой SPI на ходу: положению не верить до хоминга (рестарт vrec) */
+    int lost;                           /* сбой драйвера на ходу: положению не верить до хоминга (рестарт vrec) */
     char error[120];
 } st = { .state = "off" };
 static pthread_mutex_t st_mtx = PTHREAD_MUTEX_INITIALIZER;     /* st: поток PTZ пишет (и сам печатает JSON), читают ptz_moving, ptz_homing, ptz_pos */
@@ -90,165 +66,27 @@ static pthread_t th;
 static int th_on;
 static volatile int quit;
 
-/* ---------- TMI8150 ---------- */
+/* ---------- моторы ---------- */
 
-static int sysfs_put(const char *path, const char *val)
+/* Обёртка вызовов HAL: ошибка копится в hw_err и проверяется в конце прохода; hw_ops — были ли вызовы вообще. */
+static int hw_err, hw_ops;
+static int hw(int rc)
 {
-    int fd = open(path, O_WRONLY), rc = -1;
-
-    if (fd < 0)
-        return -1;
-    if (write(fd, val, strlen(val)) == (ssize_t)strlen(val))
-        rc = 0;
-    close(fd);
+    hw_ops++;
+    if (rc < 0)
+        hw_err = errno ? errno : EIO;
     return rc;
 }
 
-static int en_get(void)
+/* Пройдено шагов текущего хода оси i. */
+static int ax_done(const struct axis *a, int i)
 {
-    char c = 0;
-    int fd = open("/sys/class/gpio/gpio224/value", O_RDONLY);
+    int c, d;
 
-    if (fd < 0)
-        return -1;
-    if (read(fd, &c, 1) != 1)
-        c = 0;
-    close(fd);
-    return c == '1';
-}
-
-/* Включить чип (EN high) и открыть SPI. Под tmi_mtx. 1 — чип только что вышел из сброса. */
-static int tmi_open(int *fresh)
-{
-    uint8_t mode = SPI_MODE_0, bits = 8;
-    uint32_t hz = TMI_HZ;
-
-    *fresh = 0;
-    if (en_get() != 1) {
-        if (access("/sys/class/gpio/gpio224", F_OK))
-            sysfs_put("/sys/class/gpio/export", "224");
-        if (sysfs_put("/sys/class/gpio/gpio224/direction", "high")) {
-            msg("ptz: gpio %d: %s", TMI_EN_GPIO, strerror(errno));
-            return -1;
-        }
-        usleep(10000);
-        *fresh = 1;
-    }
-    if (tmi_fd >= 0)
-        return 0;
-    if ((tmi_fd = open(TMI_SPI, O_RDWR)) < 0) {
-        msg("ptz: %s: %s", TMI_SPI, strerror(errno));
-        return -1;
-    }
-    if (ioctl(tmi_fd, SPI_IOC_WR_MODE, &mode) < 0 || ioctl(tmi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||
-        ioctl(tmi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz) < 0) {
-        msg("ptz: %s setup: %s", TMI_SPI, strerror(errno));
-        close(tmi_fd);
-        tmi_fd = -1;
-        return -1;
-    }
-    return 0;
-}
-
-static int xfer(uint8_t a, uint8_t b, uint8_t *rx1)
-{
-    uint8_t tx[2] = { a, b }, rx[2] = { 0, 0 };
-    struct spi_ioc_transfer t;
-
-    memset(&t, 0, sizeof(t));
-    t.tx_buf = (uintptr_t)tx;
-    t.rx_buf = (uintptr_t)rx;
-    t.len = 2;
-    t.speed_hz = TMI_HZ;
-    t.bits_per_word = 8;
-    if (ioctl(tmi_fd, SPI_IOC_MESSAGE(1), &t) < 0)
-        return -1;
-    if (rx1)
-        *rx1 = rx[1];
-    return 0;
-}
-
-/* Под tmi_mtx. Ошибки копятся в tmi_err, проверяются после серии; tmi_ops — сколько обменов в серии. */
-static int tmi_err, tmi_ops;
-static void wr(uint8_t reg, uint8_t val)
-{
-    tmi_ops++;
-    if (xfer(reg | 0x80, val, NULL))
-        tmi_err = errno;
-}
-
-static uint8_t rd(uint8_t reg)
-{
-    uint8_t v = 0;
-
-    tmi_ops++;
-    if (xfer(reg, 0, &v))
-        tmi_err = errno;
-    return v;
-}
-
-/* TMI8150_init и инициализация моторов стока (PTZ.md). Под tmi_mtx. */
-static void tmi_init(void)
-{
-    static const uint8_t zero[] = { 0x0B, 0x0C, 0x08, 0x09, 0x1B, 0x1C, 0x18, 0x19 };
-    unsigned i;
-
-    wr(R_GLOBAL, rd(R_GLOBAL));
-    usleep(10000);
-    wr(R_GLOBAL, rd(R_GLOBAL));
-    usleep(10000);
-    for (i = 0; i < sizeof(zero); i++)
-        wr(zero[i], 0);
-    wr(0x04, 7);
-    wr(0x06, 3);
-    wr(0x14, 7);
-    wr(0x16, 3);
-    wr(0x07, 0x80);
-    wr(0x0A, 0x80);
-    wr(0x17, 0x80);
-    wr(0x1A, 0x80);
-    wr(R_CLK, 0x1D);
-    wr(R_GLOBAL, rd(R_GLOBAL) | 2);
-}
-
-/* Импульс на мост IR-cut, как aw_set_ir стока (вызывается из light.c, 5.10). Держит чип 200 мс. */
-int tmi_ircut(int night)
-{
-    int fresh, rc = -1;
-
-    pthread_mutex_lock(&tmi_mtx);
-    if (tmi_open(&fresh))
-        goto out;
-    tmi_err = 0;
-    wr(R_IRCUT, night ? 0x84 : 0x88);
-    wr(R_GLOBAL, 0x8B);
-    usleep(200000);
-    wr(R_IRCUT, 0x08);
-    rc = tmi_err ? -1 : 0;
-    if (rc)
-        msg("ir: IR-cut over SPI: %s", strerror(tmi_err));
-out:
-    pthread_mutex_unlock(&tmi_mtx);
-    return rc;
-}
-
-static void ch_stop(int b)
-{
-    wr(b + R_TGT_LO, 0);
-    wr(b + R_TGT_HI, 0);
-    wr(b + R_POS_LO, 0);
-    wr(b + R_POS_HI, 0);
-    wr(b + R_CTRL, 3);
-}
-
-/* Пройдено шагов текущего хода оси i по счётчику чипа: 0x5 — от 0 вверх, 0xA — от 0x2000 вниз.
- * Сразу после старта в 0xA счётчик ещё 0 — это «0 пройдено». Под tmi_mtx. */
-static int ch_done(const struct axis *a, int i)
-{
-    int b = ax_base[i], c = rd(b + R_POS_LO) | rd(b + R_POS_HI) << 8;
-    int d = a->plus == ax_plus05[i] ? c : (CNT_MOD - c) % CNT_MOD;
-
-    return d > a->n ? a->n : d;
+    if (hw(hal_ptz_pos(i, &c)) < 0)
+        return a->done;
+    d = a->plus ? c - a->pos : a->pos - c;
+    return d < 0 ? 0 : d > a->n ? a->n : d;
 }
 
 /* ---------- оси ---------- */
@@ -283,7 +121,7 @@ static void move_event(void)
     pthread_mutex_unlock(&ev_mtx);
 }
 
-/* Снимок для ptz_now: поток PTZ держит st_mtx весь проход (SPI, в конце хоминга — чтение с карты), а ptz_now зовут
+/* Снимок для ptz_now: поток PTZ держит st_mtx весь проход (вызовы драйвера, в конце хоминга — чтение с карты), а ptz_now зовут
  * поток OSD и писатель /tmp/vrec.json под g_smtx — им ждать проход нельзя. Снимок кладётся в конце прохода
  * (now_pub, под st_mtx) и отстаёт от st не больше чем на проход. */
 static pthread_mutex_t now_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -332,27 +170,17 @@ int ptz_wait(unsigned *seq, long us)
     return woke;
 }
 
-/* Начать ход оси на delta шагов (без пределов — их проверяет вызывающий). Под st_mtx и tmi_mtx. */
+/* Начать ход оси на delta шагов (без пределов — их проверяет вызывающий). Под st_mtx. */
 static void ax_start(int i, int delta)
 {
     struct axis *a = &st.ax[i];
-    int b = ax_base[i], n = abs(delta), plus = delta > 0, use05 = plus == ax_plus05[i];
 
     ev_pend = 1;                        /* разбудить — после now_pub: проснувшийся поток OSD увидит ход в снимке */
-    if (n > MAX_MOVE)
-        n = MAX_MOVE;
     a->busy = 1;
-    a->n = n;
-    a->plus = plus;
+    a->n = abs(delta);
+    a->plus = delta > 0;
     a->done = 0;
-    ch_stop(b);
-    wr(b + R_PERIOD, pc.period);
-    wr(b + R_MODE, use05 ? 0x05 : 0x0A);
-    wr(b + R_TGT_LO, (use05 ? n : CNT_MOD - n) & 0xff);
-    wr(b + R_TGT_HI, ((use05 ? n : CNT_MOD - n) >> 8) & 0xff);
-    wr(b + R_CTRL, 0x03);
-    wr(b + R_CTRL, 0x83);
-    wr(R_GLOBAL, 0x8B);
+    hw(hal_ptz_move(i, delta));
 }
 
 /* Ход закончен или прерван: положение = начало ± пройдено. */
@@ -372,17 +200,15 @@ static int ax_now(int i)
     return a->busy ? a->pos + (a->plus ? a->done : -a->done) : a->pos;
 }
 
-/* Остановить ось на ходу. Под st_mtx и tmi_mtx. */
+/* Остановить ось на ходу. Под st_mtx. */
 static void ax_stop(int i)
 {
     struct axis *a = &st.ax[i];
-    int done;
 
     if (!a->busy)
         return;
-    done = ch_done(a, i);
-    ch_stop(ax_base[i]);
-    ax_finish(i, done);
+    hw(hal_ptz_stop(i));
+    ax_finish(i, ax_done(a, i));
     a->target = a->pos;
 }
 
@@ -467,7 +293,7 @@ static int last_load(int *p, int *t)
     return rc;
 }
 
-/* Сохранённое положение годится, если чип не сбрасывался и ход осей тот же. */
+/* Сохранённое положение годится, если драйвер не сбрасывался и ход осей тот же. */
 static int pos_load(void)
 {
     int p, t, mp, mt;
@@ -488,7 +314,7 @@ static int pos_load(void)
 static void ax_json(struct json *j, int i, int range_deg)
 {
     const struct axis *a = &st.ax[i];
-    int now = ax_now(i);
+    int now = clampi(ax_now(i), 0, a->max);     /* в хоминге счёт идёт с запасом */
 
     json_obj(j, ax_name[i]);
     json_int(j, "pos", now);
@@ -553,7 +379,7 @@ static int preset_boot(int *p, int *t)
 
 /* ---------- команды ---------- */
 
-/* Сбой SPI на первой фазе хоминга (в упоры): мог потеряться пуск или стоп хода — ось могла не дойти до упора, а счётчик
+/* Сбой драйвера на первой фазе хоминга (в упоры): мог потеряться пуск или стоп хода — ось могла не дойти до упора, а счётчик
  * обнулили бы как в упоре. Фаза повторяется целиком (до HOME_RETRY раз): одиночная помеха (голова в упоре даёт помехи)
  * не теряет положение; сбой и на последней — lost. Только поток PTZ. */
 #define HOME_RETRY 2
@@ -572,8 +398,9 @@ static void home_begin(void)
         HOME_EXTRA_PCT);
     for (i = 0; i < 2; i++) {
         ax_stop(i);
-        st.ax[i].pos = 0;               /* до упора: положение неизвестно, считаем от 0 вниз */
-        ax_start(i, -(st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100));
+        st.ax[i].pos = st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100;     /* заведомо дальше любого места: до 0 — в упор */
+        hw(hal_ptz_set_pos(i, st.ax[i].pos));
+        ax_start(i, -st.ax[i].pos);
     }
 }
 
@@ -582,7 +409,7 @@ static void set_target(int i, int t)
     st.ax[i].target = clampi(t, lo(i), hi(i));
 }
 
-/* Разбор строки команды. Под st_mtx и tmi_mtx. */
+/* Разбор строки команды. Под st_mtx. */
 static void command(char *line)
 {
     char op[8] = "";
@@ -600,7 +427,7 @@ static void command(char *line)
             ax_stop(i);
     } else if (!strcmp(op, "goto") && n == 3) {
         if (st.lost) {                  /* цель — от счётчика, которому нельзя верить: голова уехала бы не туда */
-            msg("ptz: '%s' ignored: head position lost (SPI error during a move), restart vrec to home", line);
+            msg("ptz: '%s' ignored: head position lost (motor driver error during a move), restart vrec to home", line);
             return;
         }
         if (a >= 0)
@@ -653,47 +480,44 @@ static void *ptz_thread(void *arg)
 {
     char line[64];
     double last_json = 0, probe_t = 0;
-    int busy0, probe_fail, spi_quiet = 0;
-    double spi_log = 0;
+    int busy0, probe_fail, hw_quiet = 0;
+    double hw_log = 0;
     int i, changed = 1, fresh;
     double wr_log = 0;
+    const struct hal_ptz_cfg hc = { pc.pan_steps, pc.tilt_steps, pc.period };
 
     (void)arg;
-    pthread_mutex_lock(&tmi_mtx);
     pthread_mutex_lock(&st_mtx);
-    tmi_err = 0;
-    if (tmi_open(&fresh) == 0)
-        tmi_init();
-    if (tmi_fd < 0 || tmi_err) {
-        snprintf(st.error, sizeof(st.error), "TMI8150: %s", strerror(tmi_err ? tmi_err : errno));
+    if (hal_ptz_init(&hc)) {
+        snprintf(st.error, sizeof(st.error), "motors: %s", strerror(errno));
         st.state = "error";
         msg("ptz: %s, PTZ off", st.error);
         json_write();
         pthread_mutex_unlock(&st_mtx);
-        pthread_mutex_unlock(&tmi_mtx);
         return NULL;
     }
+    fresh = hal_ptz_needs_homing();
     unlink(PTZ_CMD);
     if (!fresh && pos_load() == 0) {
         int p, t;
 
+        for (i = 0; i < 2; i++)
+            hw(hal_ptz_set_pos(i, st.ax[i].pos));
         st.homed = 1;
         st.state = "idle";
         msg("ptz: position from %s: pan %d, tilt %d, no homing", PTZ_POS, st.ax[PAN].pos, st.ax[TILT].pos);
         last_load(&p, &t);                              /* что уже на карте — не переписывать зря */
         pos_save();
     } else {
-        msg("ptz: position unknown (%s), homing", fresh ? "chip was in reset" : "no valid " PTZ_POS);
+        msg("ptz: position unknown (%s), homing", fresh ? "motor driver just started" : "no valid " PTZ_POS);
         home_begin();
     }
     now_pub();
     pthread_mutex_unlock(&st_mtx);
-    pthread_mutex_unlock(&tmi_mtx);
 
     while (!quit) {
-        pthread_mutex_lock(&tmi_mtx);
         pthread_mutex_lock(&st_mtx);
-        tmi_err = tmi_ops = 0;
+        hw_err = hw_ops = 0;
         busy0 = st.ax[PAN].busy || st.ax[TILT].busy;
         if (cmd_read(line, sizeof(line))) {
             command(line);
@@ -704,25 +528,24 @@ static void *ptz_thread(void *arg)
 
             if (!a->busy)
                 continue;
-            if (rd(ax_base[i] + R_CTRL) & 0x80) {
-                a->done = ch_done(a, i);
+            if (hw(hal_ptz_moving(i))) {    /* и при ошибке: ось считается едущей, положение — ниже */
+                a->done = ax_done(a, i);
                 continue;
             }
-            ax_finish(i, a->n);
+            ax_finish(i, ax_done(a, i));
             changed = 1;
         }
-        /* Ошибка висит, а голова стоит — обмена нет, и ошибка не снялась бы до следующего хода. Читать регистр раз
+        /* Ошибка висит, а голова стоит — обмена нет, и ошибка не снялась бы до следующего хода. Опрашивать драйвер раз
          * в секунду, а если ход ждёт — в каждом проходе: прошло — ошибка снимается ниже. Ход при ошибке начинается
          * только после удачной проверки в этом же проходе: иначе сбой стоящей головы сошёл бы за сбой на ходу
-         * (st.lost); пока SPI не отвечает, команда ждёт. */
+         * (st.lost); пока драйвер не отвечает, команда ждёт. */
         probe_fail = 0;
         if (st.error[0] && !st.ax[PAN].busy && !st.ax[TILT].busy) {
             int wait = st.homing != 1 && (st.ax[PAN].pos != st.ax[PAN].target || st.ax[TILT].pos != st.ax[TILT].target);
 
             if (wait || now_sec() - probe_t >= 1.0) {
                 probe_t = now_sec();
-                rd(ax_base[PAN] + R_CTRL);
-                probe_fail = tmi_err != 0;
+                probe_fail = hw(hal_ptz_moving(PAN)) < 0;
             } else {
                 probe_fail = 1;         /* проверки не было: ход не начинать (его и нет — wait 0) */
             }
@@ -730,7 +553,7 @@ static void *ptz_thread(void *arg)
         if (st.homing == 1 && !st.ax[PAN].busy && !st.ax[TILT].busy && home_err && home_try < HOME_RETRY) {
             home_try++;
             home_err = 0;
-            msg("ptz: SPI error during homing to the end stops, repeating (%d of %d)", home_try, HOME_RETRY);
+            msg("ptz: motor driver error during homing to the end stops, repeating (%d of %d)", home_try, HOME_RETRY);
             home_begin();
             changed = 1;
         } else if (st.homing == 1 && !st.ax[PAN].busy && !st.ax[TILT].busy) {
@@ -739,12 +562,12 @@ static void *ptz_thread(void *arg)
                 st.lost = 1;
                 last_buf[0] = '\0';
                 pos_save();
-                msg("ptz: SPI error during homing to the end stops after %d repeats: head position is not trusted "
+                msg("ptz: motor driver error during homing to the end stops after %d repeats: head position is not trusted "
                     "until homing (restart vrec)", HOME_RETRY);
                 changed = 1;
             }
             for (i = 0; i < 2; i++)
-                st.ax[i].pos = 0;       /* обе оси в упоре */
+                hw(hal_ptz_set_pos(i, st.ax[i].pos = 0));       /* обе оси в упоре */
             {
                 int p = pc.home_pan < 0 ? st.ax[PAN].max / 2 : pc.home_pan;
                 int t = pc.home_tilt < 0 ? st.ax[TILT].max * 64 / 100 : pc.home_tilt;
@@ -769,7 +592,7 @@ static void *ptz_thread(void *arg)
                 st.state = "moving";
         } else if (strcmp(st.state, "idle") &&
                    !(st.homing && (st.ax[PAN].pos != st.ax[PAN].target || st.ax[TILT].pos != st.ax[TILT].target))) {
-            /* хоминг кончен, только когда доехал до цели: вторая фаза могла не начаться (ошибка SPI, проверки в этом
+            /* хоминг кончен, только когда доехал до цели: вторая фаза могла не начаться (ошибка драйвера, проверки в этом
              * проходе не было) — она начнётся на следующем, это ещё хоминг */
             if (st.homing)
                 msg("ptz: homing done: pan %d, tilt %d", st.ax[PAN].pos, st.ax[TILT].pos);
@@ -782,50 +605,50 @@ static void *ptz_thread(void *arg)
         /* Сбой обмена, пока ось ехала (или её стартовали, останавливали) — и в хоминге тоже: пройденные шаги или
          * «стоп» могли потеряться — положению не верить до следующего хоминга (первая фаза хоминга — повтор, выше). Маски с @ закрывают весь кадр (osd.c),
          * зоны с пресетом и сдвигом не работают (ptz_pos), файл положения — «lost»: рестарт vrec сделает хоминг (больше
-         * HOME_RETRY повторов в упоры не делаем: при сломанном SPI голова билась бы в упоры без конца). Сбой при стоящей голове
-         * (импульс IR-cut) положения не трогает. */
-        if (tmi_err && st.homing == 1) {
+         * HOME_RETRY повторов в упоры не делаем: при сломанном драйвере голова билась бы в упоры без конца). Сбой при стоящей голове
+         * положения не трогает. */
+        if (hw_err && st.homing == 1) {
             home_err = 1;               /* первая фаза: повтор по её концу (выше), не lost */
-        } else if (tmi_err && !st.lost && (st.homing || busy0 || st.ax[PAN].busy || st.ax[TILT].busy)) {
+        } else if (hw_err && !st.lost && (st.homing || busy0 || st.ax[PAN].busy || st.ax[TILT].busy)) {
             st.lost = 1;
             last_buf[0] = '\0';            /* ось могла встать в этом же проходе: её положение — не на карту */
             pos_save();
-            msg("ptz: SPI error during a move: head position is not trusted until homing (restart vrec)");
+            msg("ptz: motor driver error during a move: head position is not trusted until homing (restart vrec)");
             changed = 1;
         }
         /* В поле — текущая ошибка; в логе — появление, смена и восстановление, но не чаще раза в 10 с (сбои
          * помехами идут сериями): между сообщениями — счёт. Нынешнее состояние — всегда в vrec.ptz.json. */
-        if (tmi_err) {
+        if (hw_err) {
             char e[sizeof(st.error)];
 
-            snprintf(e, sizeof(e), "SPI: %s", strerror(tmi_err));
+            snprintf(e, sizeof(e), "motors: %s", strerror(hw_err));
             if (strcmp(e, st.error)) {
                 snprintf(st.error, sizeof(st.error), "%s", e);
-                if (msg_due(&spi_log, 10)) {
-                    msg("ptz: %s%s", st.error, spi_quiet ? " (more SPI errors and recoveries since the last message)" : "");
-                    spi_quiet = 0;
+                if (msg_due(&hw_log, 10)) {
+                    msg("ptz: %s%s", st.error, hw_quiet ? " (more errors and recoveries since the last message)" : "");
+                    hw_quiet = 0;
                 } else {
-                    spi_quiet++;
+                    hw_quiet++;
                 }
                 changed = 1;
             }
-        } else if (tmi_ops && st.error[0]) {    /* обмен снова проходит: давний сбой не висит до перезапуска */
-            if (msg_due(&spi_log, 10)) {
-                msg("ptz: SPI works again (was: %s)%s", st.error,
-                    spi_quiet ? " (more SPI errors and recoveries since the last message)" : "");
-                spi_quiet = 0;
+        } else if (hw_ops && st.error[0]) {    /* обмен снова проходит: давний сбой не висит до перезапуска */
+            if (msg_due(&hw_log, 10)) {
+                msg("ptz: motors work again (was: %s)%s", st.error,
+                    hw_quiet ? " (more errors and recoveries since the last message)" : "");
+                hw_quiet = 0;
             } else {
-                spi_quiet++;
+                hw_quiet++;
             }
             st.error[0] = '\0';
             changed = 1;
         }
-        if (spi_quiet && msg_due(&spi_log, 10)) {   /* смены без сообщения — дописать нынешнее состояние */
+        if (hw_quiet && msg_due(&hw_log, 10)) {   /* смены без сообщения — дописать нынешнее состояние */
             if (st.error[0])
-                msg("ptz: %s (%d SPI changes since the last message)", st.error, spi_quiet);
+                msg("ptz: %s (%d driver changes since the last message)", st.error, hw_quiet);
             else
-                msg("ptz: SPI works (%d SPI changes since the last message)", spi_quiet);
-            spi_quiet = 0;
+                msg("ptz: motors work (%d driver changes since the last message)", hw_quiet);
+            hw_quiet = 0;
         }
         if (changed || ((st.ax[PAN].busy || st.ax[TILT].busy) && now_sec() - last_json >= 0.2)) {
             if (json_write() == 0) {
@@ -837,23 +660,22 @@ static void *ptz_thread(void *arg)
         }
         now_pub();
         pthread_mutex_unlock(&st_mtx);
-        pthread_mutex_unlock(&tmi_mtx);
         last_flush();                   /* карта — без блокировок */
         usleep(POLL_US);
     }
 
     /* выход: остановить моторы, положение сохранить */
-    pthread_mutex_lock(&tmi_mtx);
     pthread_mutex_lock(&st_mtx);
     busy0 = st.ax[PAN].busy || st.ax[TILT].busy;
-    tmi_err = 0;
+    hw_err = 0;
     for (i = 0; i < 2; i++)
         ax_stop(i);
-    if (tmi_err && busy0 && !st.lost) {     /* сбой при остановке на ходу: пройденное могло потеряться — как на ходу */
+    if (hw_err && busy0 && !st.lost) {     /* сбой при остановке на ходу: пройденное могло потеряться — как на ходу */
         st.lost = 1;
         last_buf[0] = '\0';
-        msg("ptz: SPI error while stopping a move: head position is not trusted, next start homes");
+        msg("ptz: motor driver error while stopping a move: head position is not trusted, next start homes");
     }
+    hal_ptz_deinit();
     if (st.homing)
         unlink(PTZ_POS);                /* хоминг не закончен — положение неизвестно */
     else
@@ -862,7 +684,6 @@ static void *ptz_thread(void *arg)
     json_write();
     now_pub();
     pthread_mutex_unlock(&st_mtx);
-    pthread_mutex_unlock(&tmi_mtx);
     last_flush();
     return NULL;
 }
@@ -888,7 +709,7 @@ int ptz_homing(void)
     return h;
 }
 
-/* Голова стоит в известном положении (зоны с пресетом, zones.c). Сбой SPI на ходу (st.lost) — положение неизвестно;
+/* Голова стоит в известном положении (зоны с пресетом, zones.c). Сбой драйвера на ходу (st.lost) — положение неизвестно;
  * сбой при стоящей голове (st.error) положения не сбивает. */
 int ptz_pos(int *pan, int *tilt)
 {
@@ -903,10 +724,10 @@ int ptz_pos(int *pan, int *tilt)
 }
 
 /* Положение головы и на ходу (маски приватности за сценой, osd.c): -2 — хоминг, -1 — неизвестно (нет PTZ, хоминга
- * не было или сбой на ходу — st.lost: счётчику шагов верить нельзя), 0 — стоит, иначе биты едущих осей. Ошибка чипа
- * на стоящей голове (st.error, импульс IR-cut) положения не сбивает: ход после неудачной проверки не начнётся, а сбой
+ * не было или сбой на ходу — st.lost: счётчику шагов верить нельзя), 0 — стоит, иначе биты едущих осей. Ошибка драйвера
+ * на стоящей голове (st.error) положения не сбивает: ход после неудачной проверки не начнётся, а сбой
  * на ходу сразу даёт st.lost. Биты
- * едущих осей: 1 — pan, 2 — tilt; pan, tilt — шаги сейчас (на ходу — по счётчику чипа, раз в POLL_US). */
+ * едущих осей: 1 — pan, 2 — tilt; pan, tilt — шаги сейчас (на ходу — по счётчику HAL, раз в POLL_US). */
 int ptz_now(int *pan, int *tilt)
 {
     int r;
