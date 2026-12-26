@@ -85,8 +85,19 @@ void hal_video_json(struct json *j);
 
 /* ---------- снимок JPEG ---------- */
 
-/* Кадр с конвейера в JPEG. buf/len — буфер вызывающего; возвращает размер снимка или -1.
- * quality 1..100. full — полный кадр, минуя кроп зума (для миниатюр). */
-int hal_snap_jpeg(struct pipe *p, void *buf, unsigned len, int quality, int full);
+/* Свежий кадр конвейера в JPEG, как в видео: с поворотом, зумом и наложением. Зовёт только поток фото, пока
+ * конвейер работает; потоку кодера не мешает.
+ *   width — нужная ширина, 0 — полный кадр. HAL берёт ближайший размер, который умеет, не уже width; что
+ *           получилось — в s->w, s->h.
+ *   quality 1..100.
+ * 0 — снимок готов, данные живут до hal_snap_release (вернуть обязательно, следующий снимок — после него);
+ * -1 — не вышло, возвращать нечего. */
+struct hal_snap {
+    const void *data;
+    unsigned len;
+    int w, h;
+};
+int hal_snap_get(struct pipe *p, int width, int quality, struct hal_snap *s);
+void hal_snap_release(struct pipe *p, struct hal_snap *s);
 
 #endif
