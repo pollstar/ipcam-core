@@ -1332,7 +1332,7 @@ async function save(ev) {
   if (![...body].length && ![...store].length) return;
   const apply = $(ap).checked, msg = [];
   $(btn).disabled = true;
-  toast(apply && [...body].length ? 'Сохраняю и перезапускаю vrec…' : 'Сохраняю…', 'busy');
+  toast(apply && [...body].length ? ([...body.keys()].join() === 'rotate' ? 'Поворачиваю…' : 'Сохраняю и перезапускаю vrec…') : 'Сохраняю…', 'busy');
   try {
     if ([...store].length) {
       const r = await call('storage?' + store, { method: 'POST' });
@@ -1341,7 +1341,7 @@ async function save(ev) {
     if ([...body].length) {
       body.append('apply', apply ? '1' : '0');
       const r = await call('video', { method: 'POST', body });
-      msg.push(!r.changed ? 'без изменений' : r.restarted ? 'vrec перезапущен' : 'применится при следующем запуске');
+      msg.push(!r.changed ? 'без изменений' : r.live ? 'применено сразу' : r.restarted ? 'vrec перезапущен' : 'применится при следующем запуске');
     }
     toast('Сохранено: ' + msg.join('; '));
   } catch (e) { toast(e.message, 'bad'); }

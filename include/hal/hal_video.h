@@ -31,6 +31,10 @@ void hal_video_deinit(void);
 int hal_vi_start(struct pipe *p);
 void hal_vi_stop(struct pipe *p);
 
+/* Поворот на 180° без остановки захвата. -1 — плата так не умеет или не вышло: картинка прежняя, поворот
+ * применится перезапуском. */
+int hal_vi_rotate(struct pipe *p, int rot180);
+
 /* Профиль ISP: день/ночь/белый свет. Зовётся при старте и на ходу после смены режима подсветки.
  * Платформа без сменных профилей реализует это пустой функцией. */
 void hal_isp_load_cfg(const struct pipe *p, int ir_mode);

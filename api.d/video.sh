@@ -29,6 +29,29 @@ do_video_get() {
     reply 200 "{\"ok\":true,\"saved\":$saved,\"active\":${active:-null},\"sizes\":$(sizes_json),\"fps\":$(fps_json),\"args\":$(js "$ARGS")}"
 }
 
+# Поворот применяется без перезапуска, если кроме него менять нечего: ни в этом запросе, ни среди сохранённого
+# раньше с apply=0. Код 1 — нужен перезапуск (в том числе когда плата или vrec так не умеют).
+other_keys() { grep -v '^[[:space:]]*rotate[[:space:]]*=' "$1"; }
+other_conf() { sed 's/"rotate": *[0-9]*, *//; s/"outdir": *"[^"]*", *//'; }     # outdir vrec подставляет сам
+rotate_live() {
+    pid=$(app_pid)
+    [ -n "$pid" ] || return 1
+    [ "$(other_keys $TMP.ok)" = "$(other_keys $TMP.nk)" ] || return 1
+    st=$(vrec_status "$pid")
+    [ "$(echo "$st" | jf -e '@.state')" = running ] || return 1
+    [ "$(echo "$st" | jf -e '@.config' | jf -e '@' | other_conf)" = "$(echo "$saved" | jf -e '@' | other_conf)" ] || return 1
+    want=$(echo "$saved" | jf -e '@.rotate')
+    echo "$want" > $ROTATECMD.tmp && mv -f $ROTATECMD.tmp $ROTATECMD || return 1
+    i=0
+    while [ $i -lt 10 ]; do
+        sleep 0.3
+        [ "$(vrec_status "$pid" | jf -e '@.config.rotate')" = "$want" ] && return 0
+        i=$((i + 1))
+    done
+    rm -f $ROTATECMD
+    return 1
+}
+
 do_video_post() {
     [ -x $VREC ] || fail 500 "no $VREC"
     read_params
@@ -61,8 +84,10 @@ do_video_post() {
     lock
     conf_write
 
-    restarted=false
-    if [ "$apply" != 0 ] && is_vrec && { [ $changed = true ] || [ -z "$(app_pid)" ]; }; then
+    restarted=false live=false
+    if [ "$apply" != 0 ] && is_vrec && [ $changed = true ] && rotate_live; then
+        live=true
+    elif [ "$apply" != 0 ] && is_vrec && { [ $changed = true ] || [ -z "$(app_pid)" ]; }; then
         run_app restart
         restarted=true
         if ! wait_vrec; then
@@ -75,7 +100,7 @@ do_video_post() {
                 "\"detail\":$(js "$WHY")"
         fi
     fi
-    reply 200 "{\"ok\":true,\"changed\":$changed,\"restarted\":$restarted,\"saved\":$saved}"
+    reply 200 "{\"ok\":true,\"changed\":$changed,\"restarted\":$restarted,\"live\":$live,\"saved\":$saved}"
 }
 
 do_app() {      # do_app start|stop|restart

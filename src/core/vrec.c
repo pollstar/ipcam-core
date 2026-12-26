@@ -70,6 +70,40 @@ static void on_cmd(int sig)
 #endif
 }
 
+/*
+ * Поворот основного сенсора на ходу: API кладёт 0 или 1 в файл и ждёт config.rotate в статусе; не дождался —
+ * перезапускает vrec. Маски, зоны и нейросеть берут поворот при запуске, с ними — только перезапуск.
+ */
+#define ROTATE_CMD "/tmp/vrec.rotate"
+
+static void rotate_tick(void)
+{
+    FILE *f = fopen(ROTATE_CMD, "r");
+    int c;
+
+    if (!f)
+        return;
+    c = fgetc(f);
+    fclose(f);
+    unlink(ROTATE_CMD);
+    if (c != '0' && c != '1')
+        return;
+    c -= '0';
+#if FEAT_OSD || FEAT_MOTION || FEAT_NPU
+    msg("rotate: needs a restart on this board");
+#else
+    if (c != cfg.rot180) {
+        if (hal_vi_rotate(&pipes[0], c)) {
+            msg("rotate: not applied on the fly, needs a restart");
+            return;
+        }
+        cfg.rot180 = pipes[0].rot180 = c;
+        msg("rotate: %d", c);
+    }
+    status_write(NULL);
+#endif
+}
+
 /* Каталог записей: -o или "<путь из /tmp/rec.ready>/video". Ждёт rec.ready, пока не придёт сигнал.
  * Фото — в <раздел>/photo, с -o — в <каталог>/photo. */
 static int wait_outdir(void)
@@ -502,6 +536,7 @@ int main(int argc, char **argv)
         msg("photo: pthread_create failed, no photos");
     start_npu();
 
+    unlink(ROTATE_CMD);                             /* команда прежнему процессу: поворот уже взят из vrec.conf */
     /* Главный поток: статус раз в 10 с, пока работает хоть один конвейер. */
     last_status = now_sec();
 #if FEAT_GUN
@@ -521,6 +556,7 @@ int main(int argc, char **argv)
         if (!alive)
             break;
         usleep(200000);
+        rotate_tick();
         light_tick();
         zones_tick();
         if (now_sec() - check_t >= 1) {

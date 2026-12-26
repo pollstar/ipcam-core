@@ -213,6 +213,7 @@ VREC=$APPDIR/vrec
 STATUS=/tmp/vrec.json
 ZOOMCMD=/tmp/vrec.zoom
 LIGHTCMD=/tmp/vrec.light
+ROTATECMD=/tmp/vrec.rotate
 AUDIOCMD=/tmp/vrec.audio
 OSDCMD=/tmp/vrec.osd
 LEVEL=/tmp/vrec.level
