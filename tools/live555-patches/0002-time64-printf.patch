@@ -1,0 +1,26 @@
+--- a/liveMedia/FileSink.cpp
++++ b/liveMedia/FileSink.cpp
+@@ -98,10 +98,10 @@
+       // The presentation time is unchanged from the previous frame, so we add a 'counter'
+       // suffix to the file name, to distinguish them:
+       sprintf(fPerFrameFileNameBuffer, "%s-%lu.%06lu-%u", fPerFrameFileNamePrefix,
+-	      presentationTime.tv_sec, presentationTime.tv_usec, ++fSamePresentationTimeCounter);
++	      (unsigned long)presentationTime.tv_sec, (unsigned long)presentationTime.tv_usec, ++fSamePresentationTimeCounter);
+     } else {
+       sprintf(fPerFrameFileNameBuffer, "%s-%lu.%06lu", fPerFrameFileNamePrefix,
+-	      presentationTime.tv_sec, presentationTime.tv_usec);
++	      (unsigned long)presentationTime.tv_sec, (unsigned long)presentationTime.tv_usec);
+       fPrevPresentationTime = presentationTime; // for next time
+       fSamePresentationTimeCounter = 0; // for next time
+     }
+--- a/liveMedia/ServerMediaSession.cpp
++++ b/liveMedia/ServerMediaSession.cpp
+@@ -299,7 +299,7 @@
+ 
+     // Generate the SDP prefix (session-level lines):
+     snprintf(sdp, sdpLength, sdpPrefixFmt,
+-	     fCreationTime.tv_sec, fCreationTime.tv_usec, // o= <session id>
++	     (long)fCreationTime.tv_sec, (long)fCreationTime.tv_usec, // o= <session id>
+ 	     1, // o= <version> // (needs to change if params are modified)
+ 	     addressFamily == AF_INET ? "IP4" : "IP6", // o= <address family>
+ 	     ipAddressStr.val(), // o= <address>

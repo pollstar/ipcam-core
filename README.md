@@ -102,6 +102,7 @@ runtime/app/run.sh        запуск приложения с надзират�
 runtime/app/app.conf.sample   что запускать (APP, ARGS, LIBS, RMMOD, политика перезапуска)
 runtime/etc/*.sample      образцы настроек: сеть, время, порты, копия логов
 tools/deploy.sh           заливка на носитель по SSH, без вытаскивания карты
+tools/build_live555.sh    библиотека RTSP-сервера и правки к ней; нужна при FEAT_RTSP=1
 tools/build_jsonfilter.sh утилита разбора JSON; без неё cgi-bin/api отвечает 500
 ```
 

@@ -1,0 +1,25 @@
+--- a/liveMedia/RTPInterface.cpp
++++ b/liveMedia/RTPInterface.cpp
+@@ -387,6 +387,12 @@
+ #ifdef DEBUG_SEND
+ 	fprintf(stderr, "sendDataOverTCP: blocking send() failed (delivering %d bytes out of %d); closing socket %d\n", sendResult, numBytesRemainingToSend, socketNum); fflush(stderr);
+ #endif
++	fprintf(stderr, "live555: TCP send to socket %d blocked > %d ms (%u of %u bytes not sent), RTP over TCP stopped, closing connection\n",
++		socketNum, RTPINTERFACE_BLOCKING_WRITE_TIMEOUT_MS,
++		numBytesRemainingToSend - (sendResult < 0 ? 0 : (unsigned)sendResult), dataSize);
++	// vrec: close the RTSP connection too, otherwise the session stays alive without RTP and the
++	// client hangs.  The connection reads EOF, terminates and deletes the session; the client can reconnect.
++	shutdown(socketNum, SHUT_RDWR);
+ 	removeStreamSocket(socketNum, 0xFF);
+ 	return False;
+       }
+@@ -396,6 +402,9 @@
+     } else if (sendResult < 0 && envir().getErrno() != EAGAIN) {
+       // Because the "send()" call failed, assume that the socket is now unusable, so stop
+       // using it (for both RTP and RTCP):
++      fprintf(stderr, "live555: TCP send to socket %d failed (errno %d), RTP over TCP stopped, closing connection\n",
++	      socketNum, envir().getErrno());
++      shutdown(socketNum, SHUT_RDWR);
+       removeStreamSocket(socketNum, 0xFF);
+     }
+ 
