@@ -359,6 +359,7 @@ void light_json(FILE *f);
 #else
 enum { L_OFF, L_N };
 enum { g_light_cmd = 0 };               /* команды подсветки нет: SIGUSR2 ничего не делает */
+enum { ir_hw_mode = 0 };                /* IR_OFF: профиль ISP всегда дневной */
 static inline int light_mode_idx(const char *m) { (void)m; return -1; }
 static inline void light_start(void) {}
 static inline void light_tick(void) {}

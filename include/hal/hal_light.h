@@ -11,15 +11,16 @@
 
 enum { HAL_IR_OFF, HAL_IR_ON };         /* положение механического фильтра IR-cut */
 
-int hal_light_init(void);
-void hal_light_deinit(void);            /* погасить всё */
+int hal_light_init(void);               /* лампы погашены, фильтр не тронут */
+void hal_light_deinit(void);            /* погасить всё; повторный вызов безопасен */
 
 int hal_ircut_set(int mode);            /* HAL_IR_*: импульс на механику фильтра */
 int hal_ir_led(int on);                 /* ИК-светодиоды */
 int hal_white_led(int percent);         /* белый свет, 0..100; плата без регулировки — 0 или 100 */
 
-/* Датчик освещённости (ADC, GPIO или оценка по экспозиции ISP).
- * Возвращает 0 и значение 0..1023, -1 — датчика нет. */
+/* Датчик освещённости (ADC, GPIO или оценка по экспозиции ISP): больше — светлее.
+ * Возвращает 0 и значение 0..4095 в единицах платы (в них же пороги light_night, light_day), -1 — датчика нет. */
 int hal_light_sensor(int *value);
+int hal_light_sensor_sat(void);         /* с этого значения датчик в потолке: ярче он уже не различает */
 
 #endif

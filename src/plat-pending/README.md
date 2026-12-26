@@ -1,9 +1,9 @@
 # Ещё не разделённое
 
-Каталог пуст: `osd.c`, `conf.c`, `vrec.c`, `pipe.c` и `record.c` уже отделены от MPP Allwinner и лежат
+Каталог пуст: `osd.c`, `conf.c`, `vrec.c`, `pipe.c`, `record.c` и `light.c` уже отделены от MPP Allwinner и лежат
 в `src/core/`.
 
-Остальные общие по смыслу модули (`npu.c`, `photo.c`, `light.c`, `audio.c`, `zoom.c`) сюда ещё не
+Остальные общие по смыслу модули (`npu.c`, `photo.c`, `audio.c`, `zoom.c`) сюда ещё не
 переносились — они в проекте платы V851SE (`openipc_v851se/app/src/vrec/`). Каталог оставлен как место для следующего переносимого
 модуля и как напоминание, что перенос не закончен.
 
@@ -17,6 +17,17 @@
   захвату; возможно, понадобится вызов раз в секунду, которого в контракте пока нет;
 - `mpp_log_json` и `sensor_json` — в `hal_video_json`;
 - `Bind` и `EnableVirChn` — в `hal_venc_create`, `StartRecvPic` — в `hal_venc_start`.
+
+## Что осталось за V851SE при переносе `light.c`
+
+Сам V851SE собирается со своей копией. При переводе в его `hal_light.c` уйдёт:
+
+- ИК — GPIO 131; IR-cut — GPIO 138 вместе с импульсом TMI8150 (`tmi_ircut`) — `hal_ir_led`, `hal_ircut_set`;
+- белый — sysfs pwm2, период 50 мкс, полярность обратная, `enable=0` свет не гасит — `hal_white_led`;
+- датчик — `/sys/class/gpadc/data` — `hal_light_sensor`; потолок 1790 — `hal_light_sensor_sat`.
+
+Отличие от старой копии: при выходе гаснет и ИК, а не только белый. Профиль ISP теперь грузит `pipe_start`,
+из `vi.c` этот вызов надо убрать.
 
 ## Как переносить
 

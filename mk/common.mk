@@ -49,7 +49,7 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (npu, photo, light, audio, zoom), пока живут в проекте платы V851SE и
+# (npu, photo, audio, zoom), пока живут в проекте платы V851SE и
 # переносятся сюда по одному; см. src/plat-pending/README.md.
 #
 # conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
@@ -61,6 +61,7 @@ CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)
 CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),yolo)
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
+CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)
 
 # Сетевые модули — отдельными переключателями: их наличие от железа не зависит,
 # но live555 и mbedTLS есть не в каждой сборке.

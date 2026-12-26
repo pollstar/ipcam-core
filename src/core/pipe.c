@@ -49,6 +49,8 @@ int pipe_start(struct pipe *p)
     if (hal_vi_start(p))
         return -1;
     p->vipp_on = 1;
+    p->isp_on = 1;                                  /* дальше профиль на ходу меняет light.c */
+    hal_isp_load_cfg(p, ir_hw_mode);
     if (hal_venc_create(p))
         return -1;
     p->venc_on = 1;
@@ -93,6 +95,7 @@ void pipe_stop(struct pipe *p)
     if (p->venc_on)
         hal_venc_destroy(p);
     p->venc_on = 0;
+    p->isp_on = 0;
     if (p->vipp_on)
         hal_vi_stop(p);
     p->vipp_on = 0;
