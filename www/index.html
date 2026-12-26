@@ -371,12 +371,12 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
         <div class="meter" id="w-bright-box"><div class="lbl"><span data-help="Только для режима «Свет вкл». В остальных режимах и по кнопке «💡 Свет» белый горит на 100 %.">Яркость белого</span><span><b id="w-bright-v">—</b> %
             <button class="btn sm rst" title="по умолчанию 100 %" onclick="lightDef('bright')">↺</button></span></div>
           <input type="range" id="w-bright" min="5" max="100" step="5" oninput="$('w-bright-v').textContent = this.value" onchange="lightSet('white_bright', this.value)"></div>
-        <div class="meter"><div class="lbl"><span data-help="Датчик освещённости: больше — светлее (тёмная комната — около 250). Ночь — когда показание не выше первого числа, день — когда не ниже второго; между ними режим не меняется. Ползунок вправо — ночь наступает раньше, при большем свете. По умолчанию 900 / 1600, как в стоке.">Порог день/ночь</span><span>ночь ≤ <b id="l-thr-v">—</b>, день ≥ <b id="l-thr-d">—</b>
-            <button class="btn sm rst" title="по умолчанию: ночь ≤ 900, день ≥ 1600 (как в стоке)" onclick="lightDef('thr')">↺</button></span></div>
-          <input type="range" id="l-thr" min="300" max="1000" step="25"
-                 oninput="lightThrShow(+this.value)" onchange="lightQ(`light_night=${this.value}&light_day=${+this.value + LIGHT_GAP}`)"></div>
+        <div class="meter"><div class="lbl"><span data-help="Датчик освещённости: больше — светлее . Ночь — когда показание не выше первого числа, день — когда не ниже второго; между ними режим не меняется. Ползунок вправо — ночь наступает раньше, при большем свете.">Порог день/ночь</span><span>ночь ≤ <b id="l-thr-v">—</b>, день ≥ <b id="l-thr-d">—</b>
+            <button class="btn sm rst" id="l-thr-def" disabled onclick="lightDef('thr')">↺</button></span></div>
+          <input type="range" id="l-thr" min="300" max="1000" step="25" disabled
+                 oninput="lightThrShow(+this.value)" onchange="lightQ(`light_night=${this.value}&light_day=${+this.value + lightGap()}`)"></div>
         <div class="meter"><div class="lbl"><span data-help="Сколько секунд условие «день» или «ночь» должно держаться, прежде чем подсветка переключится. Фары машины или фонарик на пару секунд режим не меняют.">Выдержка переключения</span><span><b id="l-hold-v">—</b> с
-            <button class="btn sm rst" title="по умолчанию 10 с" onclick="lightDef('hold')">↺</button></span></div>
+            <button class="btn sm rst" id="l-hold-def" disabled onclick="lightDef('hold')">↺</button></span></div>
           <input type="range" id="l-hold" min="3" max="120" step="1"
                  oninput="$('l-hold-v').textContent = this.value" onchange="lightSet('light_hold', this.value)"></div>
         <div class="meter" id="l-motion-box"><div class="lbl"><span data-help="Для «Свет авто»: сколько ячеек кадра из 144 (сетка 16×9, та же, что у зон) должно двигаться два кадра подряд, чтобы включился белый. Больше — меньше ложных срабатываний (листва, дождь, насекомые), но нужен крупнее объект. По умолчанию 2.">Движение: ячеек из 144</span><span><b id="l-motion-v">—</b>
@@ -2278,6 +2278,7 @@ function showLight(l, c) {
       + (mode === 'white_auto' ? ` · движение: ${l.motion_zones} зон, срабатываний ${l.motion_count}` : '');
   $('lv-white').classList.toggle('primary', !!(l && l.white));
   $('lv-white').disabled = !l;
+  lightLimits(l);
   if (Date.now() - lightAt < 12000) return;
   $('w-bright').value = c.white_bright; $('w-bright-v').textContent = c.white_bright;
   $('w-sec').value = c.white_sec; $('w-sec-v').textContent = secText(c.white_sec);
@@ -2286,13 +2287,24 @@ function showLight(l, c) {
   $('l-motion').value = c.motion_min; $('l-motion-v').textContent = c.motion_min;
 }
 const secText = n => n < 60 ? n + ' с' : Math.floor(n / 60) + ' мин' + (n % 60 ? ' ' + n % 60 + ' с' : '');
-const LIGHT_GAP = 700;                                    // день = ночь + 700, как в стоке (900 / 1600)
-function lightThrShow(n, d) { $('l-thr-v').textContent = n; $('l-thr-d').textContent = d ?? n + LIGHT_GAP; }
+/* Пороги, выдержка и потолок датчика у каждой платы свои, их отдаёт vrec. Пока он не ответил, порог не меняется:
+ * чужие числа камера приняла бы молча, и день мог бы не наступить. */
+let LDEF = null;
+const lightGap = () => LDEF ? LDEF.day - LDEF.night : 0;           // день = ночь + стоковый промежуток платы
+function lightLimits(l) {
+  if (!l || !l.def_day || LDEF) return;
+  LDEF = { night: l.def_night, day: l.def_day, hold: l.def_hold };
+  $('l-thr').max = Math.floor((l.sensor_max - lightGap()) / 25) * 25;   // день — не выше потолка датчика
+  $('l-thr').disabled = $('l-thr-def').disabled = $('l-hold-def').disabled = false;
+  $('l-thr-def').title = `по умолчанию: ночь ≤ ${LDEF.night}, день ≥ ${LDEF.day} (как в стоке)`;
+  $('l-hold-def').title = `по умолчанию ${LDEF.hold} с`;
+}
+function lightThrShow(n, d) { $('l-thr-v').textContent = n; $('l-thr-d').textContent = d ?? n + lightGap(); }
 function lightDef(k) {                                   // ↺: значение по умолчанию — сразу на ползунок и на камеру
-  if (k === 'thr') { $('l-thr').value = 900; lightThrShow(900); return lightQ('light_night=900&light_day=1600'); }
+  if (k === 'thr') { $('l-thr').value = LDEF.night; lightThrShow(LDEF.night, LDEF.day); return lightQ(`light_night=${LDEF.night}&light_day=${LDEF.day}`); }
   if (k === 'sec') { $('w-sec').value = 30; $('w-sec-v').textContent = secText(30); return lightQ('white_sec=30'); }
   if (k === 'motion') { $('l-motion').value = 2; $('l-motion-v').textContent = 2; return lightQ('motion_min=2'); }
-  if (k === 'hold') { $('l-hold').value = 10; $('l-hold-v').textContent = 10; return lightQ('light_hold=10'); }
+  if (k === 'hold') { $('l-hold').value = LDEF.hold; $('l-hold-v').textContent = LDEF.hold; return lightQ('light_hold=' + LDEF.hold); }
   $('w-bright').value = 100; $('w-bright-v').textContent = 100; return lightQ('white_bright=100');
 }
 async function lightQ(q) {

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "core/core.h"
+#include "core/defaults.h"
 #include "core/ipcam.h"
 #include "hal/hal_light.h"
 #include "hal/hal_video.h"
@@ -90,6 +91,7 @@ static struct {
     int probe_day, probe_adc;           /* белый: замеров подряд не ниже light_day; датчик с лампой перед замером */
     double ptz_t;                       /* когда PTZ последний раз ехал */
     unsigned long motion_count;
+    int def_night, def_day, def_hold;   /* пороги и выдержка платы (board_defaults), до vrec.conf */
 } L = { .force = -1, .pre_adc = -1 };
 
 /* Детектор движения для подсветки: карта hal_motion основного канала (record.c), итог забирает главный поток.
@@ -297,7 +299,13 @@ void light_tick(void)
 /* Старт: день/ночь сразу по датчику (порог — середина между light_night и light_day), лампы — на железо. */
 void light_start(void)
 {
+    static struct vrec_cfg def;         /* не на стеке: структура в килобайты */
     int v;
+
+    board_defaults(&def);
+    L.def_night = def.light_night;
+    L.def_day = def.light_day;
+    L.def_hold = def.light_hold;
 
     hw_ok = hal_light_init() == 0;
     if (!hw_ok)
@@ -341,6 +349,10 @@ void light_json(FILE *f)
     json_num(&j, "white_left", left > 0 ? left : 0.0, 0);
     json_str_kv(&j, "white_src", !S.white_on ? "" : S.manual_until ? "manual" : S.mode == L_WHITE_AUTO ? "motion" : "mode");
     json_int(&j, "ir_hw", ir_hw_mode);
+    json_int(&j, "def_night", S.def_night);     /* умолчания платы и потолок датчика — для ползунков страницы */
+    json_int(&j, "def_day", S.def_day);
+    json_int(&j, "def_hold", S.def_hold);
+    json_int(&j, "sensor_max", hal_light_sensor_sat());
     json_int(&j, "motion_zones", g_motion_regions);
     json_uint(&j, "motion_count", S.motion_count);
     json_end(&j);
