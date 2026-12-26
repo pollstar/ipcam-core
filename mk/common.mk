@@ -74,6 +74,10 @@ PLAT_OBJ := $(addprefix $(BUILD)/,$(notdir $(PLAT_SRC:.c=.o)))
 
 DEPFLAGS = -MMD -MP
 
+# FEAT_* меняют код всех модулей (заглушки в заголовках), а make за флагами не следит: без этой зависимости
+# после включения функции остальные объекты остались бы собранными с её заглушками, и линковка прошла бы молча.
+$(CORE_OBJ) $(HAL_OBJ) $(PLAT_OBJ): $(BOARD_MK)
+
 $(BUILD)/core_%.o: $(CORE_SRC)/%.c | $(BUILD)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
 $(BUILD)/core_%.o: $(CORE_SRC)/%.cpp | $(BUILD)
