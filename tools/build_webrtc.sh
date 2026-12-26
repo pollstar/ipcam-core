@@ -1,0 +1,76 @@
+#!/bin/sh
+# mbedTLS и libsrtp — библиотеки для src/core/webrtc.c: статические .a и заголовки. Нужны, только если у
+# платы FEAT_WEBRTC=1.
+#
+#   CROSS=<префикс> DL=<каталог архивов> DEST=<куда положить> OPT=<флаги> tools/build_webrtc.sh
+#
+# Переменные — как у tools/build_live555.sh:
+#   CROSS   префикс тулчейна со знаком "-" на конце
+#   DL      каталог с архивами исходников (вне git, см. ниже)
+#   DEST    куда положить lib/*.a, include/ и cppflags; пересоздаётся
+#   OPT     флаги компилятора; умолчания нет: float ABI обязан совпасть с vrec
+#
+# $DEST/cppflags — ключи для компиляции webrtc.c, подключать как @$DEST/cppflags. Там же определение
+# MBEDTLS_USER_CONFIG_FILE: от него зависит состав структур mbedTLS в заголовках.
+#
+# Что для чего:
+#   mbedTLS 3.6.4 — DTLS 1.2 с use_srtp, сертификат ECDSA, HMAC-SHA1 для STUN;
+#   libsrtp 2.6.0 — шифрование RTP/RTCP, своя криптография, без OpenSSL.
+# Конфиг mbedTLS — стандартный плюс tools/webrtc/mbedtls_user_config.h.
+#
+# Исходники:
+#   https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.4/mbedtls-3.6.4.tar.bz2
+#   https://github.com/cisco/libsrtp/archive/refs/tags/v2.6.0.tar.gz   (сохранить как libsrtp-2.6.0.tar.gz)
+#
+# Запускать там, где тулчейн платы уже в PATH: контейнер поднимает обёртка проекта платы.
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+MBED=mbedtls-3.6.4
+MBED_SHA=ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110
+SRTP=libsrtp-2.6.0
+SRTP_SHA=bf641aa654861be10570bfc137d1441283822418e9757dc71ebb69a6cf84ea6b
+
+[ -n "${CROSS:-}" ] || { echo "не задан CROSS: префикс тулчейна" >&2; exit 2; }
+[ -n "${DL:-}" ]    || { echo "не задан DL: каталог с архивами исходников" >&2; exit 2; }
+[ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить библиотеки" >&2; exit 2; }
+[ -n "${OPT:-}" ]   || { echo "не задан OPT: флаги компилятора (float ABI — как у vrec)" >&2; exit 2; }
+SRC=$DEST/src
+
+command -v "${CROSS}gcc" > /dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
+for f in "$MBED.tar.bz2" "$SRTP.tar.gz"; do
+    [ -f "$DL/$f" ] || { echo "нет $DL/$f: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+done
+echo "$MBED_SHA  $DL/$MBED.tar.bz2" | sha256sum -c --quiet
+echo "$SRTP_SHA  $DL/$SRTP.tar.gz" | sha256sum -c --quiet
+
+rm -rf "$SRC" "$DEST/lib" "$DEST/include" "$DEST/cppflags"
+mkdir -p "$SRC" "$DEST/lib" "$DEST/include/srtp2"
+
+echo "=== mbedtls"
+tar -xjf "$DL/$MBED.tar.bz2" -C "$SRC"
+M=$SRC/$MBED
+cp "$HERE/webrtc/mbedtls_user_config.h" "$M/include/mbedtls/"
+# Не генерировать заново файлы, что уже есть в релизном архиве (нужны perl и python3-jsonschema):
+# GEN_FILES= снимает зависимость у большинства, а обёртки PSA зависят от шаблонов и без него, поэтому touch.
+touch "$M/library"/psa_crypto_driver_wrappers*
+make -C "$M/library" -j"$(nproc)" GEN_FILES= CC="${CROSS}gcc" AR="${CROSS}ar" \
+    CFLAGS="$OPT -DMBEDTLS_USER_CONFIG_FILE='<mbedtls/mbedtls_user_config.h>'" \
+    libmbedcrypto.a libmbedx509.a libmbedtls.a
+cp "$M/library"/libmbed*.a "$DEST/lib/"
+cp -a "$M/include/mbedtls" "$M/include/psa" "$DEST/include/"
+
+echo "=== libsrtp"
+tar -xzf "$DL/$SRTP.tar.gz" -C "$SRC"
+S=$SRC/$SRTP
+(cd "$S" && CFLAGS="$OPT" ./configure --host="${CROSS%-}" --disable-debug-logging --disable-log-stdout > /dev/null)
+make -C "$S" -j"$(nproc)" libsrtp2.a
+cp "$S/libsrtp2.a" "$DEST/lib/"
+cp "$S/include/srtp.h" "$DEST/include/srtp2/"
+
+cat > "$DEST/cppflags" <<END
+-I$DEST/include
+"-DMBEDTLS_USER_CONFIG_FILE=<mbedtls/mbedtls_user_config.h>"
+END
+echo "=== готово: $DEST"
+ls -l "$DEST/lib"

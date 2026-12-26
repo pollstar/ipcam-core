@@ -39,6 +39,10 @@ static void defaults_once(void)
         return;
     done = 1;
     board_defaults(&cfg);
+    if (!cfg.status[0]) {               /* до разбора ключей: после него пусто бывает и по просьбе, -S "" */
+        fprintf(stderr, "vrec: board_defaults() left status empty\n");
+        exit(1);
+    }
 }
 
 static void board_sizes(void)
@@ -397,8 +401,8 @@ static int check_cfg(void)
                 cfg.width, cfg.height, cfg.fps, cfg.sensor_fps);
         return -1;
     }
-    if (!cfg.status[0] || !cfg.container[0] || !cfg.full_policy[0]) {
-        fprintf(stderr, "vrec: board_defaults() left status, container or full_policy empty\n");
+    if (!cfg.container[0] || !cfg.full_policy[0]) {     /* status сюда не входит: -S "" — «не писать» (api) */
+        fprintf(stderr, "vrec: board_defaults() left container or full_policy empty\n");
         return -1;
     }
 #if FEAT_LIGHT

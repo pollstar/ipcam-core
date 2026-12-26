@@ -473,7 +473,7 @@ saved_json() {  # saved_json <vrec.conf> → настройки, как их у�
 }
 
 # Кэш ответов vrec (5.6): запуск vrec — 3,4 МБ с карты и 0,1–0,5 с, а страница спрашивает настройки почти с каждой
-# вкладки. Файл /tmp/api.cache.<что>: первая строка — ключ (inode, размер и время vrec; у настроек ещё cksum
+# вкладки. Файл /tmp/api.cache.<что>: первая строка — ключ (inode, размер и время vrec; у настроек ещё md5
 # vrec.conf), дальше ответ. Новый пишется через mv: запросов чтения бывает два одновременно.
 vrec_sig() { stat -c '%i %s %Y' $VREC 2>/dev/null; }
 cache_put() {   # cache_put <файл> <ключ> <ответ>: через $TMP.cache — его убирает trap, если процесс не дошёл до mv
@@ -483,7 +483,7 @@ cache_put() {   # cache_put <файл> <ключ> <ответ>: через $TMP.
 conf_json() {   # conf_json → $saved: vrec.conf, как его видит vrec (vrec -T; нет файла — умолчания), или ошибка 500
     [ -x $VREC ] || fail 500 "no $VREC"
     _s=$(vrec_sig) _c=/tmp/api.cache.conf _kk= saved=
-    if [ -f $CONF ]; then _k="$_s $(cksum < $CONF)"; else _k="$_s none"; fi
+    if [ -f $CONF ]; then _k="$_s $(md5sum < $CONF)"; else _k="$_s none"; fi
     [ -n "$_s" ] && [ -f $_c ] && { read -r _kk; read -r saved; } < $_c    # без подписи vrec кэш не годится
     [ -n "$_s" ] && [ "$_kk" = "$_k" ] && [ -n "$saved" ] && return 0
     if [ -f $CONF ]; then
