@@ -659,6 +659,11 @@ static void usage(void)
     print_sizes(stderr);
     fprintf(stderr, "\nfps (-f, -F), not above sensor_fps=%d: ", cfg.sensor_fps);
     print_fps(stderr, 0);
+    fprintf(stderr, "\nfps by size (-f, -F): ");         /* эту строку разбирает cgi-bin/api (vrec_help) */
+    for (int i = 0; i < nsizes; i++) {
+        fprintf(stderr, "%s%dx%d=", i ? " " : "", sizes[i].w, sizes[i].h);
+        print_fps(stderr, 0);
+    }
     fprintf(stderr, "\nbitrate 0 (auto) at %d fps by size, x(fps+5)/%d at other fps:", fps_ref, fps_ref + 5);
     for (int i = 0; i < nsizes; i++)
         fprintf(stderr, " %dx%d=%d", sizes[i].w, sizes[i].h, sizes[i].kbps);

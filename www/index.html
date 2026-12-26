@@ -1235,7 +1235,7 @@ const sizeOf = (k, c) => { const p = k.slice(0, -4); return c && c[p + 'width'] 
 const sizeLabel = z => { const [w, h] = z.split('x'); return `${w}×${h}` + (SIZE_NAMES[h] ? ' (' + SIZE_NAMES[h] + ')' : ''); };
 // fps — только из списка для размера (GET video: fps), не больше sensor_fps
 const fpsList = z => (V.fps && V.fps[z]) || [];
-const fpsOpts = (z, val) => fpsList(z).map(x => `<option value="${x}" ${x == val ? 'selected' : ''}>${x}</option>`).join('');
+const fpsOpts = (z, val) => (fpsList(z).length ? fpsList(z) : [val]).map(x => `<option value="${x}" ${x == val ? 'selected' : ''}>${x}</option>`).join('');
 function syncFps(sizeKey) {   // после смены размера: список fps под него, прежнее значение — если есть, иначе наибольшее
   const sz = document.querySelector(`#vform [name="${sizeKey}"]`), fs = document.querySelector(`#vform [name="${sizeKey.slice(0, -4)}fps"]`);
   if (!sz || !fs) return;
@@ -1277,6 +1277,7 @@ async function loadVideo() {
   for (const f of FIELDS) {
     const k = f[0], sz = f[3] === 'size';
     const s = sz ? sizeOf(k, V.saved) : V.saved[k], a = sz ? sizeOf(k, V.active) : V.active && V.active[k];
+    if (s === undefined) continue;      // функции нет на этой плате: пустое обязательное поле не дало бы отправить форму
     const hint = f[3] === 'fps' ? 'не больше частоты сенсоров' : f[3] === 'sel' ? f[5] : f[3] === 'model' ? f[4] : typeof f[3] === 'string' && f[3] !== 'sel' && f[3] !== 'bool' ? f[4] : Array.isArray(f[3]) ? f[4] : '';
     const diff = V.active && String(a) !== String(s);
     const d = document.createElement('div');
@@ -1293,6 +1294,7 @@ async function loadVideo() {
     if (hint) helpAdd(d.querySelector('label'), hint);   // пояснение — в «?», под полем только расхождение
     $(GROUP[f[1]]).appendChild(d);
   }
+  Object.values(GROUP).forEach(g => $(g).closest('.card').hidden = !$(g).children.length);
   $('vnote').textContent = V.args ? 'ARGS в app.conf перекрывают эти настройки: ' + V.args : V.active ? '' : 'vrec сейчас не запущен';
   $('ai-note').textContent = $('rec-note').textContent = $('net-note').textContent = $('vnote').textContent;
   $('ai-note').hidden = $('net-note').hidden = !$('vnote').textContent;
