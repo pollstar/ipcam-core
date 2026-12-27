@@ -137,6 +137,16 @@ button.btn.danger { color: var(--bad); }
 button.btn.danger:hover { border-color: var(--bad); }
 button.btn.sm { padding: 4px 9px; font-size: 12px; }
 button:disabled { opacity: .5; cursor: default; }
+/* в поле пароля браузер рисует кружок (U+2022, в Firefox U+25CF) — в этом шрифте на его месте звёздочка */
+@font-face { font-family: pwstar; unicode-range: U+2022, U+25CF; src: url(data:font/woff;base64,d09GRgABAAAAAAJsAAoAAAAAAowAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAABZAAAADAAAABghQHpw2NtYXAAAAGcAAAAMwAAADwrjhrRZ2x5ZgAAAdgAAAA4AAAAODJB6wFoZWFkAAAA9AAAADYAAAA2MBmwgmhoZWEAAAEsAAAAHwAAACQFYgHwaG10eAAAAZQAAAAGAAAABgKeAABsb2NhAAAB0AAAAAYAAAAGABwAAG1heHAAAAFMAAAAFwAAACAABgAObmFtZQAAAhAAAABOAAAAXQ2oS6Nwb3N0AAACYAAAAAwAAAAgAAMAAAABAAAAAQAAVCbA9F8PPPUAAQPoAAAAAOdWtmkAAAAA51a2aQBSAIICBgJOAAAAAwACAAAAAAAAeJxjYGRgYFb4b8HAwBTB4MYQx/iLASiCAhgBUkEDVwB4nGNgZGBgYGLgYWBmYACz0AAAAggAFQB4nGNgZopgnMDAysDCQAA0gEkFON8eCIB8JdXzzAr/LRgYmBUYTqBpASoGAPbXBi8CWAAAAEYAAHicY2BgYGJgYGAGYhEgyQimWRg0gDQbkGZkYFJQUj3//z8DA4S+f/+WEVgVEAAApK4JngAAAAAAABwAAAADAFIAggIGAk4AAwAHAAsAACUjETMDJyUXFQclNwFSTEzaJgGOJib+ciaCAcz+hkLmQqRC5kIAeJwtiDsOgCAQBQckGhO19yIehBtsQWgoCJ9wfVnjFJM3D3A8GBTD+lmxbLMWjNvnc3D+23Jx51GbFB9iT1LIDCoNoeAJRDpJ6wUqGAueAAB4nGNgZsALAAB9AAQ=) format('woff'); }
+.f .pw input[type=password] { font-family: pwstar, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+/* поле пароля с кнопкой «показать» (pwEye) */
+.pw { position: relative; display: block; flex: 1; min-width: 0; }
+.f .pw input { padding-right: 38px; }
+.pw button { position: absolute; right: 0; top: 0; bottom: 0; width: 36px; border: 0; background: none; color: var(--muted); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.pw button:hover, .pw.on button { color: var(--accent); }
+.pw .off { display: block; } .pw.on .off { display: none; }
+.pw input:disabled + button { display: none; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .fields { display: grid; gap: 12px 16px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 .f label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
@@ -935,7 +945,7 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
         <div class="fields">
           <div class="f"><label for="w-apssid">Имя сети</label><input id="w-apssid" maxlength="32"><small></small></div>
           <div class="f"><label for="w-appass" data-help="8–63 символа">Пароль WPA2</label>
-            <div class="row" style="flex-wrap:nowrap"><input id="w-appass" maxlength="63" autocomplete="off">
+            <div class="row" style="flex-wrap:nowrap"><input id="w-appass" type="password" maxlength="63" autocomplete="new-password">
               <button class="btn sm" type="button" onclick="$('w-appass').value = genPass()" title="случайный пароль">⟳</button></div>
             <small></small></div>
           <div class="f"><label for="w-apch" data-help="2.4 ГГц">Канал</label><select id="w-apch"></select><small></small></div>
@@ -1060,11 +1070,33 @@ function cpuMeter(c) {
 const STATE = { running: ['ok', 'идёт'], waiting: ['warn', 'ждёт карту'], starting: ['warn', 'запуск'],
                 stopped: ['', 'остановлено'], error: ['bad', 'ошибка'], low_memory: ['bad', 'мало памяти'] };
 
+/* ---------- поля паролей ---------- */
+// Точки вместо пароля и кнопка «показать». Для полей, созданных позже загрузки страницы, звать самим.
+function pwEye(inp) {
+  const w = document.createElement('span'), b = document.createElement('button');
+  w.className = 'pw';
+  b.type = 'button';
+  b.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="off" d="M4 4l16 16"/></svg>';
+  b.onclick = () => pwShow(w, inp.type === 'password');
+  inp.replaceWith(w);
+  w.append(inp, b);
+  pwShow(w, false);
+}
+function pwShow(w, on) {
+  w.classList.toggle('on', on);
+  w.querySelector('input').type = on ? 'text' : 'password';
+  const b = w.querySelector('button');
+  b.title = on ? 'скрыть пароль' : 'показать пароль';
+  b.setAttribute('aria-label', b.title);
+}
+
 /* ---------- вкладки ---------- */
 function tab(name) {
   if (name === 'logs') name = 'system';   // старая ссылка #logs
   if (!$(name)) name = 'overview';
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.pw.on').forEach(w => pwShow(w, false));   // ушли со вкладки — пароли снова скрыты
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === name));
   if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   if (name === 'video' || name === 'ai' || name === 'rec') loadVideo();
@@ -1294,6 +1326,7 @@ async function loadVideo() {
       d.classList.add('pair');
       d.innerHTML = `<div><label>${f[2]}</label><input name="rtsp_user" value="${esc(String(s).split(':')[0])}" autocomplete="off" pattern="[^:]+">${note}</div>` +
         `<div><label>Пароль</label><input name="rtsp_pass" type="password" autocomplete="new-password"><small></small></div>`;
+      pwEye(d.querySelector('[name=rtsp_pass]'));
       if (s) helpAdd(d.querySelectorAll('label')[1], 'пусто — оставить прежний; при смене логина пароль нужно ввести заново');
     } else d.innerHTML = `<label>${f[2]}</label>${input(f, s)}${note}`;
     if (hint) helpAdd(d.querySelector('label'), hint);   // пояснение — в «?», под полем только расхождение
@@ -3261,6 +3294,7 @@ function netRow(i, n) {
     <div class="f"><label>&nbsp;</label><label class="toggle"><input type="checkbox" class="w-open"><i></i>без пароля</label><small></small></div>
     <div class="f"><label>&nbsp;</label><div class="row"><button class="btn sm w-del" type="button">Удалить</button></div><small></small></div>`;
   const del = d.querySelector('.w-del');
+  pwEye(d.querySelector('.w-psk'));
   const s = d.querySelector('.w-ssid'), k = d.querySelector('.w-psk'), o = d.querySelector('.w-open');
   s.value = n ? n.ssid : ''; s.dataset.orig = s.value;
   o.checked = !!(n && n.open);
@@ -3650,6 +3684,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.help')) document.querySelectorAll('.help.open').forEach(x => x.classList.remove('open'));
 });
 helpify();
+document.querySelectorAll('input[type=password]').forEach(pwEye);
 
 loadStatus();
 const askedTab = location.hash;
