@@ -929,7 +929,9 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
       </div>
 
       <div id="w-ap">
-        <h2 style="margin-top:18px">Точка доступа</h2>
+        <h2 style="margin-top:18px" id="w-aphead">Точка доступа</h2>
+        <p class="note" id="w-apnote">Включается сама, когда нет кабеля и сеть Wi-Fi не задана или не подключается.
+          Сменили имя или пароль — подключённый к ней телефон отключится, подключите его заново.</p>
         <div class="fields">
           <div class="f"><label for="w-apssid">Имя сети</label><input id="w-apssid" maxlength="32"><small></small></div>
           <div class="f"><label for="w-appass" data-help="8–63 символа">Пароль WPA2</label>
@@ -3221,7 +3223,7 @@ const WST = { COMPLETED: 'подключено', SCANNING: 'ищет сеть', 
               '4WAY_HANDSHAKE': 'проверка пароля', GROUP_HANDSHAKE: 'проверка пароля', AUTHENTICATING: 'подключается',
               DISCONNECTED: 'нет подключения', INACTIVE: 'нет подходящей сети', INTERFACE_DISABLED: 'интерфейс выключен',
               AP: 'точка доступа работает', FAILED: 'ошибка (журнал: wifi, hostapd)' };
-let WC = null, wifiPoll = null;
+let WC = null, wifiPoll = null, wifiSetup = false;
 
 function showWifiStatus(st) {
   const p = $('w-pill');
@@ -3243,6 +3245,7 @@ function showWifiStatus(st) {
   $('w-mac').textContent = st.mac || '—';
   $('w-eth').textContent = st.eth_ok ? 'есть связь' : 'нет линка или адреса';
   $('w-setup').hidden = !st.setup;
+  wifiSetup = st.setup !== undefined;
   const a = st.apply, an = $('w-apply');
   an.style.color = a && a.state === 'rollback' ? 'var(--bad)' : '';
   an.textContent = !a ? '' : a.state === 'pending' ? 'Применяются новые настройки…'
@@ -3290,7 +3293,10 @@ function fillWifi(c) {
 
 function wifiForm() {
   const m = $('w-mode').value;
-  $('w-sta').hidden = m !== 'sta'; $('w-ap').hidden = m !== 'ap';
+  // Точка для первой настройки есть не у каждой платы: wifi.sh с ней отдаёт в статусе поле setup.
+  $('w-sta').hidden = m !== 'sta'; $('w-ap').hidden = m !== 'ap' && !wifiSetup;
+  $('w-aphead').textContent = m === 'ap' ? 'Точка доступа' : 'Точка доступа для настройки';
+  $('w-apnote').hidden = m === 'ap';
   $('w-backupf').hidden = $('w-waitf').hidden = m === 'off';
   $('w-waitf').hidden = m === 'off' || $('w-when').value !== '1';
   document.querySelectorAll('.w-st').forEach(e => e.hidden = $('w-ipmode').value !== 'static');
@@ -3347,6 +3353,7 @@ async function wifiSave() {
       else q.set('psk' + (i + 1), wpaPsk(k, s));
     } else if (s !== r.querySelector('.w-ssid').dataset.orig || (WC.networks[i] || {}).open) err = `Сеть ${i + 1}: нужен пароль`;
   });
+  if (!$('w-ap').hidden && !/^[\x20-\x7e]{8,63}$/.test(q.get('ap_pass'))) err = err || 'Точка доступа: пароль 8–63 символа, латиница, цифры и знаки';
   if (err) return toast(err, 'bad');
   if (q.get('mode') === 'sta' && !q.get('ssid1') && !q.get('ssid2') && !q.get('ssid3')) {
     if (!WC.networks.length) return toast('Добавьте хотя бы одну сеть', 'bad');
