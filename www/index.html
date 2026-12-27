@@ -869,6 +869,9 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
       </div>
       <div class="card">
         <h2>Поиск сетей</h2>
+        <p class="note" id="w-setup" hidden><b>Первая настройка.</b> Найдите свою сеть, введите пароль и нажмите «Применить».
+          Телефон отключится от камеры. Через минуту точка доступа камеры появилась снова — сеть не подошла: подключитесь
+          к ней, причина будет на этой странице. Не появилась — камера в вашей сети, её новый адрес покажет роутер.</p>
         <p class="note">Занимает 5–8 секунд. Нажмите на сеть, чтобы добавить её в список ниже.</p>
         <div class="row"><button class="btn" id="w-scanbtn" onclick="wifiScan()">Найти сети</button></div>
         <table class="files" id="w-scan" style="margin-top:10px"></table>
@@ -3223,12 +3226,14 @@ let WC = null, wifiPoll = null;
 function showWifiStatus(st) {
   const p = $('w-pill');
   if (!st.present) { p.className = 'pill bad'; p.textContent = 'нет модуля'; }
+  else if (st.setup) { p.className = 'pill warn'; p.textContent = 'настройка'; }
   else if (st.mode === 'off') { p.className = 'pill'; p.textContent = 'выключен'; }
   else if (!st.radio) { p.className = 'pill'; p.textContent = 'ждёт'; }
   else if (st.state === 'COMPLETED' || st.state === 'AP') { p.className = 'pill ok'; p.textContent = st.radio === 'ap' ? 'точка доступа' : 'подключено'; }
   else { p.className = 'pill ' + (st.state === 'FAILED' ? 'bad' : 'warn'); p.textContent = WST[st.state] || st.state || '—'; }
   const ssid = wpaStr(st.ssid || '');
-  $('w-state').textContent = !st.present ? 'нет модуля 8188fu.ko'
+  $('w-state').textContent = !st.present ? 'нет модуля Wi-Fi'
+    : st.setup ? `точка доступа для настройки: «${ssid}», клиентов ${st.clients ?? 0}`
     : st.mode === 'off' ? 'выключен'
     : !st.radio ? (st.eth_ok ? 'кабель работает, Wi-Fi включится без него' : `нет кабеля ${st.eth_down_for ?? 0} с, включится через ${Math.max(0, st.wait - (st.eth_down_for ?? 0))} с`)
     : st.radio === 'ap' ? `${WST[st.state] || st.state}: «${ssid}», клиентов ${st.clients ?? 0}`
@@ -3237,6 +3242,7 @@ function showWifiStatus(st) {
   $('w-ip').textContent = st.ip || '—';
   $('w-mac').textContent = st.mac || '—';
   $('w-eth').textContent = st.eth_ok ? 'есть связь' : 'нет линка или адреса';
+  $('w-setup').hidden = !st.setup;
   const a = st.apply, an = $('w-apply');
   an.style.color = a && a.state === 'rollback' ? 'var(--bad)' : '';
   an.textContent = !a ? '' : a.state === 'pending' ? 'Применяются новые настройки…'
@@ -3249,15 +3255,23 @@ function netRow(i, n) {
   d.className = 'fields w-net';
   d.innerHTML = `<div class="f"><label>Сеть ${i + 1}</label><input class="w-ssid" maxlength="32" placeholder="имя сети (SSID)"><small></small></div>
     <div class="f"><label>Пароль</label><input class="w-psk" type="password" autocomplete="new-password" maxlength="63"><small></small></div>
-    <div class="f"><label>&nbsp;</label><label class="toggle"><input type="checkbox" class="w-open"><i></i>без пароля</label><small></small></div>`;
+    <div class="f"><label>&nbsp;</label><label class="toggle"><input type="checkbox" class="w-open"><i></i>без пароля</label><small></small></div>
+    <div class="f"><label>&nbsp;</label><div class="row"><button class="btn sm w-del" type="button">Удалить</button></div><small></small></div>`;
+  const del = d.querySelector('.w-del');
   const s = d.querySelector('.w-ssid'), k = d.querySelector('.w-psk'), o = d.querySelector('.w-open');
   s.value = n ? n.ssid : ''; s.dataset.orig = s.value;
   o.checked = !!(n && n.open);
   const hint = () => {
+    del.hidden = !s.value;
     k.disabled = o.checked;
     k.placeholder = o.checked ? '' : s.value && s.value === s.dataset.orig && !(n && n.open) ? 'сохранён — пусто, чтобы не менять' : '8–63 символа';
   };
   s.oninput = o.onchange = hint; hint();
+  del.onclick = () => {
+    const name = s.value;
+    s.value = k.value = ''; o.checked = false; hint();
+    toast(`Сеть «${name}» убрана из списка. Чтобы удалить её с камеры, нажмите «Применить»`);
+  };
   return d;
 }
 
@@ -3334,7 +3348,11 @@ async function wifiSave() {
     } else if (s !== r.querySelector('.w-ssid').dataset.orig || (WC.networks[i] || {}).open) err = `Сеть ${i + 1}: нужен пароль`;
   });
   if (err) return toast(err, 'bad');
-  if ($('w-mode').value === 'sta' && !q.get('ssid1') && !q.get('ssid2') && !q.get('ssid3')) return toast('Добавьте хотя бы одну сеть', 'bad');
+  if (q.get('mode') === 'sta' && !q.get('ssid1') && !q.get('ssid2') && !q.get('ssid3')) {
+    if (!WC.networks.length) return toast('Добавьте хотя бы одну сеть', 'bad');
+    if (!confirm('Удалить все сохранённые сети? Камера останется без сети Wi-Fi: доступ — по кабелю или через её точку доступа для настройки.')) return;
+    q.set('mode', 'off');
+  }
   $('w-save').disabled = true;
   toast('Сохраняю…', 'busy');
   try {
@@ -3627,7 +3645,10 @@ document.addEventListener('click', e => {
 helpify();
 
 loadStatus();
-tab(location.hash.slice(1));
+const askedTab = location.hash;
+tab(askedTab.slice(1));
+// Камера ждёт первой настройки (своя точка доступа) — открыть сразу вкладку «Сеть».
+if (!askedTab) call('wifi').then(r => { if (r.status.setup) tab('net'); }).catch(() => {});
 call('eth').then(r => ethConfirm(r.status)).catch(() => {});
 </script>
 </html>
