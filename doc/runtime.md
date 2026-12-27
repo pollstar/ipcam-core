@@ -153,7 +153,8 @@ local_late() {
 
 Вынесено сюда (проверено на V851SE, платформенного кода не содержит):
 
-- `runtime/app/run.sh` — надзиратель, политика перезапуска, `oom_score_adj`, `RMMOD`;
+- `runtime/app/run.sh` — надзиратель, политика перезапуска, `oom_score_adj`, `RMMOD`; `/tmp/app.want` лежит, пока
+  приложение должно работать (для сторожа платы);
 - `runtime/start.sh` — каркас порядка запуска;
 - `runtime/etc/*.sample` — образцы настроек;
 - `tools/deploy.sh`, `tools/build_jsonfilter.sh` + патчи.

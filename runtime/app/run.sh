@@ -18,10 +18,14 @@
 # RESTART_DELAY с запускается снова; больше RESTART_MAX падений подряд — больше не
 # запускается (в лог и syslog). Подряд — пока приложение работает меньше RESTART_RESET с.
 # Код 0 (штатный выход) — не перезапускается.
+#
+# /tmp/app.want лежит, пока приложение должно работать: ставит start, убирают stop и штатный выход.
+# Надзиратель сдался — файл остаётся: по нему сторож платы отличает аварию от остановки руками.
 DIR=${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PID=${APP_PID:-/tmp/app.pid}
 SUP=${APP_SUP:-/tmp/app.sup.pid}
 LOG=${APP_LOG:-/tmp/app.log}
+WANT=${APP_WANT:-/tmp/app.want}
 PATH=/tmp/bin:$PATH
 
 APP= ARGS= LIBS= RMMOD= STOP_WAIT=5 RESTART=1 RESTART_DELAY=5 RESTART_MAX=5 RESTART_RESET=60
@@ -66,7 +70,7 @@ supervise() {
         wait $!
         rc=$?
         rm -f $PID
-        [ $rc -eq 0 ] && { log "$APP exited with code 0, not restarting"; break; }
+        [ $rc -eq 0 ] && { rm -f $WANT; log "$APP exited with code 0, not restarting"; break; }
         [ "$RESTART" = 1 ] || { log "$APP exited with code $rc, RESTART=0: not restarting"; break; }
         [ $(( $(uptime_s) - t0 )) -ge "$RESTART_RESET" ] && fails=0
         fails=$((fails + 1))
@@ -97,6 +101,7 @@ start() {
         kill "$(cat $SUP)" 2>/dev/null
     fi
     rm -f $PID
+    : > $WANT
     # Ненужные модули ядра (RMMOD в app.conf) — до приложения, пока видео никто не держит.
     for m in $RMMOD; do
         [ -d /sys/module/$m ] || continue
@@ -116,6 +121,7 @@ start() {
 }
 
 stop() {
+    rm -f $WANT
     # Сначала надзиратель, иначе он запустит приложение заново.
     if sup_running; then
         kill "$(cat $SUP)" 2>/dev/null
