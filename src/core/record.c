@@ -21,12 +21,6 @@
 
 /* ---------- файлы ---------- */
 
-/* Часы выставлены (ntpd или HTTP Date, start.sh). RTC нет: до этого time() идёт с 1970. */
-static int clock_set(void)
-{
-    return time(NULL) > 1700000000;
-}
-
 /* Имя сегмента по времени t: <outdir>/ГГГГММДД/ГГГГММДД_ччммсс<суффикс>[_N].<ts|h264>, N — если такой файл уже
  * есть. Каталог дня создаётся здесь: в одном каталоге vfat с тысячами файлов каждый поиск имени (stat, open)
  * перебирает весь каталог. -1 — свободного имени нет (заняты все до _99: камера без часов, файлы 1970 от прошлых
@@ -102,6 +96,7 @@ static void close_segment(struct pipe *p, FILE *f, const char *name, double nosy
         } else if (rename(name, fixed) == 0) {
             msg("%s: %s renamed to %s (clock set)", pipe_name(p), name, fixed);
             video_thumb_renamed(p, name, fixed);    /* миниатюра: готовая, в работе или ещё в очереди */
+            parent_rmdir(name);                     /* каталог дня 1970 опустел — убрать */
             name = fixed;
         } else {
             msg("%s: rename %s: %s", pipe_name(p), name, strerror(errno));

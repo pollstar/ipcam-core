@@ -108,23 +108,28 @@ static void video_thumb_path(const char *video, char *out, size_t len)
     snprintf(out, len, "%s/video/%.8s/%.*s.jpg", thumb_dir, b, (int)(dot ? dot - b : (long)strlen(b)), b);
 }
 
-/* Миниатюра сегмента from — к сегменту to (переименован, когда выставились часы: другой день — другой каталог). */
+/* Миниатюра ta → tb: другой день — другой каталог. */
+static void thumb_move(const char *ta, const char *tb)
+{
+    char dir[300], *sl;
+
+    snprintf(dir, sizeof(dir), "%s", tb);
+    if ((sl = strrchr(dir, '/'))) {
+        *sl = '\0';
+        mkdir_p(dir);
+    }
+    rename(ta, tb);                                 /* миниатюры может и не быть (thumbs выключены, ошибка) */
+    parent_rmdir(ta);                               /* каталог дня 1970 опустел — убрать */
+}
+
+/* Миниатюра сегмента from — к сегменту to (переименован, когда выставились часы). */
 static void video_thumb_move(const char *from, const char *to)
 {
-    char ta[300], tb[300], *sl;
+    char ta[300], tb[300];
 
     video_thumb_path(from, ta, sizeof(ta));
     video_thumb_path(to, tb, sizeof(tb));
-    if ((sl = strrchr(tb, '/'))) {
-        *sl = '\0';
-        mkdir_p(tb);
-        *sl = '/';
-    }
-    rename(ta, tb);                                 /* миниатюры может и не быть (thumbs выключены, ошибка) */
-    if ((sl = strrchr(ta, '/'))) {                  /* каталог дня 1970 опустел — убрать */
-        *sl = '\0';
-        rmdir(ta);
-    }
+    thumb_move(ta, tb);
 }
 
 /* Снимок в файл через .new: читатель не увидит половину. sn (может быть NULL) — что получилось. */
@@ -202,15 +207,91 @@ static int video_thumb(struct pipe *p, const char *video, char *err, size_t elen
     return thumb_take(p, path, err, elen);
 }
 
+/* Имя фото по времени t: день и <photo_dir>/<день>/ччммсс<suffix>[_N].jpg, N — если такой файл уже есть. Каталог дня
+ * создаётся здесь; -1 и errno — не создался. */
+static int photo_path(const char *suffix, time_t t, char *day, size_t dlen, char *path, size_t plen)
+{
+    char ts[12];
+    struct tm tm;
+    int n;
+
+    localtime_r(&t, &tm);
+    snprintf(day, dlen, "%04d%02d%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+    snprintf(ts, sizeof(ts), "%02d%02d%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    snprintf(path, plen, "%s/%s", photo_dir, day);
+    if (mkdir_p(path))
+        return -1;
+    snprintf(path, plen, "%s/%s/%s%s.jpg", photo_dir, day, ts, suffix);
+    for (n = 2; n < 100 && access(path, F_OK) == 0; n++)
+        snprintf(path, plen, "%s/%s/%s%s_%d.jpg", photo_dir, day, ts, suffix, n);
+    return 0;
+}
+
+/* Фото, снятые до установки часов (имена 1970): когда часы встанут, photo_nosync_fix даст им настоящее время, как
+ * record.c — сегментам. Только поток фото. Без сети часы не встанут никогда — список ограничен, лишние остаются в 1970. */
+#define NOSYNC_MAX 256
+static struct {
+    char name[32];                      /* <день>/<файл> */
+    const char *suffix;
+    double t;                           /* now_sec() снимка */
+} nosync[NOSYNC_MAX];
+static int nosync_n;
+
+static void photo_nosync_add(const struct pipe *p, const char *day, const char *path, double t)
+{
+    if (nosync_n == NOSYNC_MAX) {
+        msg("photo: clock is not set, over %d photos: %s and later keep 1970 names", NOSYNC_MAX, path);
+        nosync_n++;                     /* сказать один раз */
+    }
+    if (nosync_n > NOSYNC_MAX)
+        return;
+    snprintf(nosync[nosync_n].name, sizeof(nosync[0].name), "%s/%s", day, path_base(path));
+    nosync[nosync_n].suffix = p->suffix;
+    nosync[nosync_n++].t = t;
+}
+
+static void photo_nosync_fix(void)
+{
+    char from[300], to[300], ta[300], tb[300], day[12];
+    int n = nosync_n < NOSYNC_MAX ? nosync_n : NOSYNC_MAX;
+
+    for (int i = 0; i < n; i++) {
+        time_t t = time(NULL) - (time_t)(now_sec() - nosync[i].t + 0.5);
+
+        snprintf(from, sizeof(from), "%s/%s", photo_dir, nosync[i].name);
+        if (access(from, F_OK))                     /* уже удалено: место или руками */
+            continue;
+        if (photo_path(nosync[i].suffix, t, day, sizeof(day), to, sizeof(to)) || access(to, F_OK) == 0 ||
+            rename(from, to)) {
+            msg("photo: %s not renamed to %s: %s", from, to, strerror(errno));
+            continue;
+        }
+        msg("photo %s renamed to %s (clock set)", from, to);
+        snprintf(ta, sizeof(ta), "%s/photo/%s", thumb_dir, nosync[i].name);
+        snprintf(tb, sizeof(tb), "%s/photo/%s/%s", thumb_dir, day, path_base(to));
+        thumb_move(ta, tb);
+        parent_rmdir(from);
+        store_photo_renamed(from, to);
+#if FEAT_MOTION
+        zones_photo_renamed(from, to);
+#endif
+        pthread_mutex_lock(&g_smtx);
+        if (!strcmp(ph.last, from))
+            snprintf(ph.last, sizeof(ph.last), "%s", to);
+        pthread_mutex_unlock(&g_smtx);
+    }
+    nosync_n = 0;
+    status_write(NULL);
+}
+
 /* Фото с конвейера p в <photo_dir>/ГГГГММДД/ччммсс<suffix>.jpg и миниатюра к нему. */
 static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t elen)
 {
-    char dir[300], day[12], ts[12], tpath[300], terr[160];
+    char day[12], tpath[300], terr[160];
     double t0 = now_sec();
     struct snap_out sn;
-    struct tm tm;
     time_t t = time(NULL);
-    int n;
+    int synced = t > CLOCK_SANE;                    /* по тому же t, что в имени: часы могут встать сейчас */
 
     path[0] = '\0';
     if (!cfg.rec) {
@@ -221,18 +302,12 @@ static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t
         snprintf(err, elen, "recordings partition full");
         return -1;
     }
-    localtime_r(&t, &tm);
-    snprintf(day, sizeof(day), "%04d%02d%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
-    snprintf(ts, sizeof(ts), "%02d%02d%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    snprintf(dir, sizeof(dir), "%s/%s", photo_dir, day);
-    if (mkdir_p(dir)) {
-        snprintf(err, elen, "mkdir %s: %s", dir, strerror(errno));
+    if (photo_path(p->suffix, t, day, sizeof(day), path, plen)) {
+        snprintf(err, elen, "mkdir %s: %s", path, strerror(errno));
         store_kick(errno == ENOSPC);
+        path[0] = '\0';
         return -1;
     }
-    snprintf(path, plen, "%s/%s%s.jpg", dir, ts, p->suffix);
-    for (n = 2; n < 100 && access(path, F_OK) == 0; n++)
-        snprintf(path, plen, "%s/%s%s_%d.jpg", dir, ts, p->suffix, n);
     errno = 0;
     if (shot_save(p, 0, cfg.photo_quality, path, &sn, err, elen)) {
         if (errno)                                  /* не записалось; без errno — не дал кадра кодер */
@@ -243,6 +318,8 @@ static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t
     snprintf(tpath, sizeof(tpath), "%s/photo/%s/%s", thumb_dir, day, path_base(path));
     if (thumb_take(p, tpath, terr, sizeof(terr)))   /* без миниатюры страница покажет само фото */
         msg("photo: thumbnail: %s", terr);
+    if (!synced)
+        photo_nosync_add(p, day, path, t0);
     msg("photo %s: %dx%d, %u KiB, %.0f ms", path, sn.w, sn.h, sn.bytes / 1024, (now_sec() - t0) * 1000);
     return 0;
 }
@@ -542,6 +619,8 @@ static void *photo_thread(void *arg)
     (void)arg;
     while (!g_stop) {
         snap_poll();
+        if (nosync_n && clock_set())
+            photo_nosync_fix();
         if (g_photo_cmd)
             photo_command();
         if (g_thumb_want)

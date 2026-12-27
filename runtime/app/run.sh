@@ -33,6 +33,14 @@ if [ -f "$DIR/app.conf" ]; then
     tr -d '\r' < "$DIR/app.conf" > /tmp/app.conf && . /tmp/app.conf
 fi
 
+# Часовой пояс — из etc/net.conf: по нему называются файлы записей. Из окружения его брать нельзя: по SSH без
+# ~/.profile TZ нет, и приложение писало бы имена в UTC. Нет строки TZ= — остаётся то, что в окружении.
+NETCONF=${NETCONF:-$DIR/../etc/net.conf}
+if [ -f "$NETCONF" ]; then
+    _tz=$(tr -d '\r"'"'" < "$NETCONF" | sed -n 's/^TZ=\([^ #]*\).*/\1/p' | tail -n1)
+    [ -n "$_tz" ] && export TZ="$_tz"
+fi
+
 log() {     # в stdout (SSH или лог запуска), в syslog и, если запущен не из терминала, в UART
     logger -t app.run "$*"
     echo "[app.run $(cut -d' ' -f1 /proc/uptime)] $*"

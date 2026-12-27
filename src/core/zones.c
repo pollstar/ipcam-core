@@ -794,6 +794,20 @@ void zones_photo_done(int src, const char *path)
     pthread_mutex_unlock(&zs.mtx);
 }
 
+void zones_photo_renamed(const char *from, const char *to)
+{
+    pthread_mutex_lock(&zs.mtx);
+    for (int k = 0; k < zs.ev_n; k++) {
+        struct event *e = &zs.ev[(zs.ev_head - 1 - k + EVENTS_MAX) % EVENTS_MAX];
+
+        if (!strcmp(e->photo, from)) {
+            snprintf(e->photo, sizeof(e->photo), "%s", to);
+            zs.ev_dirty = 1;
+        }
+    }
+    pthread_mutex_unlock(&zs.mtx);
+}
+
 int zones_active(int src)
 {
     int a = 0;

@@ -1,0 +1,14 @@
+--- a/groupsock/GroupsockHelper.cpp
++++ b/groupsock/GroupsockHelper.cpp
+@@ -922,6 +922,11 @@
+   }
+ #endif
+ 
++#ifndef NO_GETIFADDRS
++    // No address yet (e.g. DHCP is still running): resolving our own host name would only block
++    // for the DNS timeout. The lookup is repeated on the next call.
++    getifaddrsWorks = True;
++#endif
+     if (!getifaddrsWorks) do {
+       // We couldn't find our address using "getifaddrs()",
+       // so try instead to look it up directly - by first getting our host name,

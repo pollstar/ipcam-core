@@ -1173,6 +1173,26 @@ void store_photo_saved(const char *path)
     pthread_mutex_unlock(&mtx);
 }
 
+/* Фото from переименовано в to (часы выставлены): из дня from вычесть, к дню to прибавить. */
+void store_photo_renamed(const char *from, const char *to)
+{
+    const char *n = base_name(from);
+    uint32_t sz = file_size(to);
+
+    if (!th_on || n - from < 9)
+        return;
+    pthread_mutex_lock(&mtx);
+    for (int d = 0; d < nd; d++)
+        if (!strncmp(days[d].name, n - 9, 8) && days[d].count) {
+            days[d].count--;                        /* пустой день из списка уберёт пересчёт */
+            days[d].bytes = days[d].bytes > sz ? days[d].bytes - sz : 0;
+            days[d].mtime = 0;
+            break;
+        }
+    pthread_mutex_unlock(&mtx);
+    store_photo_saved(to);
+}
+
 void store_json(FILE *f)
 {
     struct json j;

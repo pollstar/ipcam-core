@@ -51,6 +51,10 @@ int file_commit(FILE *f, const char *tmp, const char *path);     /* fclose + ren
 double now_sec(void);                   /* CLOCK_MONOTONIC, с */
 int msg_due(double *last, double sec);  /* 1 — с прошлого сообщения прошло sec с (или его не было): можно писать */
 int mkdir_p(const char *path);          /* каталог со всеми родителями; -1 и errno — ошибка */
+void parent_rmdir(const char *path);    /* убрать каталог файла path, если он пуст */
+/* Часы выставлены (ntpd, HTTP Date или руками). RTC может не быть: до этого time() идёт с 1970. */
+#define CLOCK_SANE 1700000000           /* раньше — часы не выставлены */
+int clock_set(void);
 void ion_pool_drop(void);               /* сбросить пул ION, чтобы MemAvailable показал реальный запас */
 long mem_available_kb(void);            /* MemAvailable, КБ; -1 — не прочитан */
 
@@ -108,6 +112,7 @@ int store_full(void);                   /* писать нельзя ничег�
 int store_video_full(void);             /* видео не писать: policy stop или photo, порог достигнут */
 void store_video_closed(const char *path);
 void store_photo_saved(const char *path);
+void store_photo_renamed(const char *from, const char *to);    /* уже переименовано: перенести в учёте */
 void store_json(FILE *f);               /* объект для /tmp/vrec.json */
 
 /* ---------- npu.c: детекция объектов на нейроускорителе; железо — hal_npu ---------- */
@@ -327,6 +332,7 @@ void zones_boxes(int src, const float (*r)[4], int n);    /* npu.c: рамки (
 void zones_mute(int src, double sec);   /* кадр меняется сам (PTZ, зум, лампы): не судить sec с; src −1 — оба */
 void zones_geom(int src, const float view[4], const float sensor[4]);   /* кроп кодера и кадр сенсора в долях кадра без зума */
 void zones_photo_done(int src, const char *path);   /* фото события снято (photo.c) */
+void zones_photo_renamed(const char *from, const char *to);    /* фото события переименовано: часы выставлены */
 int zones_active(int src);              /* идёт событие хоть одной зоны конвейера src */
 void vrec_zone_seen(int src);           /* event.c: событие зоны идёт — продлить запись по событию (rec_mode=2) */
 #else

@@ -94,6 +94,22 @@ double now_sec(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+int clock_set(void)
+{
+    return time(NULL) > CLOCK_SANE;
+}
+
+void parent_rmdir(const char *path)
+{
+    char dir[400], *sl;
+
+    snprintf(dir, sizeof(dir), "%s", path);
+    if ((sl = strrchr(dir, '/')) && sl != dir) {
+        *sl = '\0';
+        rmdir(dir);
+    }
+}
+
 int mkdir_p(const char *path)
 {
     char tmp[320];                      /* вызывающие собирают пути в буферах до 300 байт */
