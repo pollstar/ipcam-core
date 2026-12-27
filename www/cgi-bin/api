@@ -239,7 +239,9 @@ ZEVENTS=/tmp/vrec.events.json
 STOCK_ZONES=/config/alarm_zone.cfg
 SOUND_MAX=1048576
 SOUND_COUNT=32
-STOCK_VOICES="/usr/bin/VoiceGeneral /usr/bin/VoiceEN"
+# Стоковые подсказки: <каталог>/<имя>.g711a. $CUSTOM/voice — для плат, где их приходится возить на карте
+# (ST426), остальное — rootfs V851SE. Те же каталоги плата называет vrec: SPK_VOICE_DIRS в board.mk.
+STOCK_VOICES="$CUSTOM/voice /usr/bin/VoiceGeneral /usr/bin/VoiceEN"
 PTZSTATE=/tmp/vrec.ptz.json
 PRESETS=$APPDIR/ptz.conf
 PRESET_MAX=8
