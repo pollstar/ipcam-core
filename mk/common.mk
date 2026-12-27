@@ -45,6 +45,15 @@ ifdef ZONES_CONF
 BOARD_DEFS += -DZONES_CONF='"$(ZONES_CONF)"'
 endif
 
+# Динамик: где лежат свои звуки и стоковые подсказки платы (сырой A-law, <имя>.g711a). Не задано —
+# speaker.c берёт умолчание и стоковых не ищет.
+ifdef SPK_SOUNDS
+BOARD_DEFS += -DSPK_SOUNDS='"$(strip $(SPK_SOUNDS))"'
+endif
+ifneq ($(strip $(SPK_VOICE_DIRS)),)
+BOARD_DEFS += -DSPK_VOICE_TRIES='$(foreach d,$(SPK_VOICE_DIRS),{"$(d)",".g711a"},)'
+endif
+
 CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------

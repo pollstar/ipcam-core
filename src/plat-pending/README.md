@@ -65,3 +65,17 @@
    все в 0. Поля `struct vrec_cfg` разведены по `#if FEAT_*`, и код, который их трогает,
    обязан быть разведён так же.
 4. **Старую копию удалить**, когда на общий модуль перейдёт и старая плата. Две копии одного модуля расходятся за неделю.
+
+## Что осталось за V851SE при переносе `speaker.c`
+
+Общий `speaker.c` играет только через `hal_audio.h` (`hal_ao_*`); ALSA в нём больше нет. Сам V851SE
+собирается со своей копией (`openipc_v851se/app/src/vrec/speaker.c`). При переводе в его `hal_audio.c` уйдёт:
+
+- `plughw:0,0`, S16 моно 16 кГц, буфер 100 мс — `hal_ao_start`, `hal_ao_send`, `snd_pcm_drain` — `hal_ao_drain`;
+- усилитель: `LINEOUT volume` = 27, `LINEOUT Switch`, `SPK Switch` — в `hal_ao_start` / `hal_ao_stop`
+  (`hal_ao_stop` без `start` — просто выключить усилитель);
+- опора AEC: открыть и подготовить `hw:1,0` на время вывода (`ref_open`) — в `hal_ao_start`;
+- сторож усилителя: MPP при запуске захвата и стоковый хук ALSA оставляют `SPK Switch` включённым, старая копия
+  раз в секунду проверяла и выключала. В контракте такого вызова нет — выключать в `hal_ai_start` после запуска
+  захвата либо своим таймером в HAL;
+- пути: `SPK_SOUNDS := /media/custom/sounds`, `SPK_VOICE_DIRS := /usr/bin/VoiceGeneral /usr/bin/VoiceEN` в `board.mk`.

@@ -2,8 +2,7 @@
  * hal_audio.h — микрофон и динамик.
  *
  * V851SE: ALSA поверх MPP (AI/AO), кодеки и AEC/AGC/ANS — библиотеками SDK.
- * ST426:  FH_AC_* — свой слой вендора (FH_AC_AI_GetFrameWithPts, FH_AC_AO_SendFrame,
- *         FH_AC_AI_SetVol, встроенные AEC/AGC через FH_AC_*_Set_Algo_Param).
+ * ST426:  кодек ведёт второе ядро (ARC), запросы к нему — через /dev/rtxbus; ALSA нет.
  *
  * Общий код работает с кадрами PCM и готовыми пакетами AAC/G.711; кольцевой буфер, подмешивание
  * в файл, окна глушения, очередь подсказок динамика — в src/core/.
@@ -34,6 +33,8 @@ void hal_ai_release(void);
 
 /* ---------- воспроизведение ---------- */
 
+/* Вывод открыт только на время звука: start включает усилитель, stop выключает. Общий код просит
+ * S16 моно 16 кГц. stop можно звать и без start — тогда это просто «усилитель выключить». */
 int hal_ao_start(const struct hal_audio_cfg *c);
 void hal_ao_stop(void);
 int hal_ao_send(const void *data, unsigned len);    /* PCM на динамик; блокирует по заполнению */

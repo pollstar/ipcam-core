@@ -1,29 +1,25 @@
 /*
- * speaker.c — динамик камеры (ROADMAP_SD 5.21): подсказки, сирена, звуки из файлов.
+ * speaker.c — динамик камеры: подсказки, сирена, звуки из файлов, голос из браузера.
  *
- * Вывод — ALSA напрямую, без AO MPP: plughw:0,0 (встроенный кодек, выход LINEOUT → усилитель на PE5),
- * S16 моно 16 кГц, частоту и число каналов под кодек подгоняет plug. Захват микрофона (audio.c, AI MPP)
- * идёт параллельно по той же карте: вывод и захват — разные потоки PCM.
- * Стоковый asound.conf в "default" включает LINEOUT Switch и SPK Switch хуком, но не выключает (5.20):
- * vrec ведёт их сам — SPK Switch (он же усилитель, ножка PE5) включён только пока что-то играет, чтобы
- * динамик не шипел. PCM открывается на время проигрывания и закрывается после.
+ * Вывод — только через hal/hal_audio.h (hal_ao_*): S16 моно 16 кГц, периодами по 20 мс. Чем это играется —
+ * дело платы: ALSA, свой слой вендора, второе ядро. Усилитель тоже за HAL: hal_ao_start включает, hal_ao_stop
+ * выключает; вывод открыт только пока что-то играет, чтобы динамик не шипел в простое. Здесь — что играть,
+ * цифровая громкость, очередь и прерывание.
  *
  * Что играть:
  *   siren            сирена (вой 700–1600 Гц, период 1.6 с), длительность sec (по умолчанию 5 с, до 120)
  *   chime            «дзинь-дон» (E6 + C6 с затуханием), ~2 с
  *   tone:<Гц>:<мс>   тон 100–8000 Гц, 50–10000 мс
- *   <имя>            файл: /media/custom/sounds/<имя>.wav, затем .g711a там же, затем стоковые
- *                    /usr/bin/VoiceGeneral/<имя>.g711a и /usr/bin/VoiceEN/<имя>.g711a (call, dingdong, motion...).
+ *   <имя>            файл: <SPK_SOUNDS>/<имя>.wav, затем .g711a там же, затем стоковые подсказки платы
+ *                    (SPK_VOICE_DIRS в board.mk, <каталог>/<имя>.g711a), если они у неё есть.
  *                    Имя — [A-Za-z0-9_-], до 40 символов. WAV: PCM 8/16 бит, A-law, mu-law, любая частота и число
  *                    каналов (каналы сводятся в моно, частота — линейной интерполяцией к 16 кГц: лучше сразу 16 кГц).
- *                    .g711a — сырой A-law 8 кГц моно (формат стоковых подсказок).
+ *                    .g711a — сырой A-law 8 кГц моно.
  * repeat — сколько раз проиграть (1–10, пауза 0.4 с), vol — громкость этого проигрывания вместо spk_volume.
  *
  * Громкость: spk_volume 0..100 — цифровая, 100 = 0 дБ, шаг 0.4 дБ (50 = −20 дБ), 0 — тишина; сверху
- * ограничена spk_max. Аппаратные регуляторы: LINEOUT volume = 27 (−6 дБ, как у MPP; SDK предупреждает, что
- * выше звук искажается), DAC volume не трогается (160 = 0 дБ). Сирена и звонок сгенерированы с пиком −3 dBFS.
- * Усилитель включают и другие: MPP при запуске захвата (audio.c) ставит SPK Switch = 1, стоковый хук ALSA
- * (aplay -D default) его не выключает. Поэтому в простое поток раз в секунду проверяет SPK Switch и выключает.
+ * ограничена spk_max. Аппаратную громкость плата держит постоянной (hal_ao_volume отсюда не зовётся).
+ * Сирена и звонок сгенерированы с пиком −3 dBFS.
  *
  * Команды — файл /tmp/vrec.spk (пишет cgi-bin/api, через временный файл и mv), строки key=value:
  *   play=<что> [sec=N] [vol=N] [repeat=N]   новое проигрывание прерывает текущее (с плавным спадом 20 мс)
@@ -43,24 +39,23 @@
 #include <string.h>
 #include <unistd.h>
 
-#include <alsa/asoundlib.h>
-
 #include "core/ipcam.h"
+#include "hal/hal_audio.h"
 
 #define SPK_CMD "/tmp/vrec.spk"
 #define SPK_STATE "/tmp/vrec.spk.json"
-#define SOUNDS_DIR "/media/custom/sounds"
-#define PCM_DEV "plughw:0,0"
+#ifndef SPK_SOUNDS                      /* свои звуки; плата задаёт SPK_SOUNDS в board.mk */
+#define SPK_SOUNDS "/media/custom/sounds"
+#endif
+#ifndef SPK_VOICE_TRIES                 /* стоковые подсказки платы: из SPK_VOICE_DIRS (mk/common.mk) */
+#define SPK_VOICE_TRIES
+#endif
 #define RATE 16000
 #define PERIOD 320                      /* отсчётов: 20 мс */
-#define LATENCY_US 100000               /* буфер ALSA */
 #define FADE 320                        /* 20 мс: спад при прерывании */
-#define LEAD 2                          /* периодов тишины до включения усилителя */
-#define TAIL 3                          /* периодов тишины в конце, до выключения усилителя */
+#define LEAD 2                          /* периодов тишины перед звуком: щелчок включения не совпадает с началом */
+#define TAIL 3                          /* периодов тишины в конце, до выключения вывода */
 #define GAP_US 400000                   /* пауза между повторами */
-#define LINEOUT_VOL 27                  /* как ставит MPP (alsa_interface.c): 31..2 = 0..−43.5 дБ, 27 = −6 дБ;
-                                           SDK: выше — искажения */
-#define AMP_CHECK 20                    /* циклов простоя по 50 мс: раз в секунду выключить усилитель */
 #define PEAK 0.708                      /* −3 dBFS для генераторов */
 
 enum { SRC_NONE, SRC_SIREN, SRC_CHIME, SRC_TONE, SRC_FILE };
@@ -101,53 +96,6 @@ static struct {                         /* под mtx */
     unsigned long count, errors;
     char last[48], error[128];
 } st;
-
-/* ---------------------------------------------------------------- микшер кодека: hw:0 по полным именам */
-
-static int ctl_set(const char *name, long v)
-{
-    snd_ctl_t *c;
-    snd_ctl_elem_value_t *val;
-    int rc;
-
-    if (snd_ctl_open(&c, "hw:0", 0) < 0)
-        return -1;
-    snd_ctl_elem_value_alloca(&val);
-    snd_ctl_elem_value_set_interface(val, SND_CTL_ELEM_IFACE_MIXER);
-    snd_ctl_elem_value_set_name(val, name);
-    snd_ctl_elem_value_set_integer(val, 0, v);   /* у BOOLEAN то же поле */
-    rc = snd_ctl_elem_write(c, val);
-    snd_ctl_close(c);
-    if (rc < 0)
-        msg("speaker: %s = %ld: %s", name, v, snd_strerror(rc));
-    return rc < 0 ? -1 : 0;
-}
-
-static long ctl_get(const char *name)
-{
-    snd_ctl_t *c;
-    snd_ctl_elem_value_t *val;
-    long v = -1;
-
-    if (snd_ctl_open(&c, "hw:0", 0) < 0)
-        return -1;
-    snd_ctl_elem_value_alloca(&val);
-    snd_ctl_elem_value_set_interface(val, SND_CTL_ELEM_IFACE_MIXER);
-    snd_ctl_elem_value_set_name(val, name);
-    if (snd_ctl_elem_read(c, val) == 0)
-        v = snd_ctl_elem_value_get_integer(val, 0);
-    snd_ctl_close(c);
-    return v;
-}
-
-static void amp(int on)
-{
-    if (on) {
-        ctl_set("LINEOUT volume", LINEOUT_VOL);
-        ctl_set("LINEOUT Switch", 1);
-    }
-    ctl_set("SPK Switch", on);
-}
 
 /* ---------------------------------------------------------------- состояние */
 
@@ -469,8 +417,7 @@ static int src_open(struct src *s, const char *what, int sec)
         return set_error("bad sound name \"%.40s\" (need [A-Za-z0-9_-], up to 40)", what), -1;
     {
         static const char *const tries[][2] = {
-            { SOUNDS_DIR, ".wav" }, { SOUNDS_DIR, ".g711a" },
-            { "/usr/bin/VoiceGeneral", ".g711a" }, { "/usr/bin/VoiceEN", ".g711a" },
+            { SPK_SOUNDS, ".wav" }, { SPK_SOUNDS, ".g711a" }, SPK_VOICE_TRIES
         };
         unsigned i;
 
@@ -481,7 +428,7 @@ static int src_open(struct src *s, const char *what, int sec)
                 break;
         }
         if (!s->f)
-            return set_error("no sound \"%s\" in %s or stock voices", what, SOUNDS_DIR), -1;
+            return set_error("no sound \"%s\" in %s or stock voices", what, SPK_SOUNDS), -1;
         s->kind = SRC_FILE;
         if (strstr(s->path, ".wav")) {
             if (wav_open(s)) {
@@ -592,52 +539,13 @@ static int src_fill(struct src *s, float *o, int n)
 
 /* ---------------------------------------------------------------- вывод */
 
-static snd_pcm_t *pcm;
-static snd_pcm_t *pcm_ref;              /* hw:1,0 (I2S snddaudio0), только prepare: опора AEC */
-
-/* Опора AEC (5.21). С AEC MPP (audio.c, MPPCFG_AEC) у обеих карт включён "tx hub mode", у snddaudio0 —
- * "loopback debug": передатчик I2S стартует вместе с кодеком и гонит в петлю то же, что уходит на ЦАП, а захват
- * MPP читает петлю синхронно с микрофоном. Но передатчик должен быть открыт и подготовлен — так делает AO MPP
- * (audio_hw.c: alsaOpenPcm SOUND_CARD_SNDDAUDIo0 + alsaPreparePcm, данные в него не пишутся). Без этого опора —
- * нули и эхо не вычитается. Без AEC (hub выключен) открытие безвредно; не открылось — играем без опоры. */
-static void ref_open(void)
-{
-    int rc = snd_pcm_open(&pcm_ref, "hw:1,0", SND_PCM_STREAM_PLAYBACK, 0);
-
-    if (rc < 0) {
-        pcm_ref = NULL;
-        return;
-    }
-    rc = snd_pcm_set_params(pcm_ref, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 0, LATENCY_US);
-    if (rc >= 0)
-        rc = snd_pcm_prepare(pcm_ref);
-    if (rc < 0) {
-        static int warned;
-
-        if (!warned++)
-            msg("speaker: AEC reference hw:1,0: %s (echo is not cancelled)", snd_strerror(rc));
-        snd_pcm_close(pcm_ref);
-        pcm_ref = NULL;
-    }
-}
+static int out_on;
 
 static int pcm_write(const int16_t *b, int n)
 {
-    while (n > 0) {
-        snd_pcm_sframes_t w = snd_pcm_writei(pcm, b, n);
-
-        if (w == -EAGAIN)
-            continue;
-        if (w < 0) {
-            w = snd_pcm_recover(pcm, w, 1);
-            if (w < 0) {
-                set_error("ALSA write: %s", snd_strerror(w));
-                return -1;
-            }
-            continue;
-        }
-        b += w;
-        n -= w;
+    if (hal_ao_send(b, (unsigned)n * sizeof(*b))) {
+        set_error("audio output: write failed");
+        return -1;
     }
     return 0;
 }
@@ -652,56 +560,31 @@ static int pcm_silence(int periods)
     return 0;
 }
 
-static void ref_close(void)
+static void out_close(void)
 {
-    if (pcm_ref) {
-        snd_pcm_drop(pcm_ref);
-        snd_pcm_close(pcm_ref);
-        pcm_ref = NULL;
-    }
+    if (!out_on)
+        return;
+    pcm_silence(TAIL);
+    hal_ao_drain();
+    hal_ao_stop();
+    out_on = 0;
 }
 
 static int out_open(void)
 {
-    int rc;
+    struct hal_audio_cfg c = { .rate = RATE, .channels = 1, .codec = HAL_ACODEC_PCM };
 
-    ref_open();
-    rc = snd_pcm_open(&pcm, PCM_DEV, SND_PCM_STREAM_PLAYBACK, 0);
-
-    if (rc < 0) {
-        pcm = NULL;
-        set_error("open %s: %s", PCM_DEV, snd_strerror(rc));
+    if (hal_ao_start(&c)) {
+        set_error("audio output: cannot start (S16 mono %d Hz)", RATE);
         return -1;
     }
-    rc = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 1, RATE, 1, LATENCY_US);
-    if (rc < 0) {
-        set_error("%s: S16 mono %d Hz: %s", PCM_DEV, RATE, snd_strerror(rc));
-        snd_pcm_close(pcm);
-        pcm = NULL;
-        ref_close();
-        return -1;
-    }
-    /* усилитель включается, когда в буфере уже тишина: щелчок включения не совпадает с началом звука */
+    out_on = 1;
     if (pcm_silence(LEAD)) {
-        snd_pcm_close(pcm);
-        pcm = NULL;
-        ref_close();
+        hal_ao_stop();
+        out_on = 0;
         return -1;
     }
-    amp(1);
-    return pcm_silence(LEAD);
-}
-
-static void out_close(void)
-{
-    if (!pcm)
-        return;
-    pcm_silence(TAIL);
-    snd_pcm_drain(pcm);
-    amp(0);
-    snd_pcm_close(pcm);
-    pcm = NULL;
-    ref_close();
+    return 0;
 }
 
 static double vol_gain(int v)
@@ -724,7 +607,7 @@ static double vol_gain(int v)
  * растёт от открытия вывода, дребезга и разницы часов, а начало фразы не съедается.
  * Громкость разговора — spk_talk_volume (не spk_volume подсказок), перед ней АРУ с ограничителем (spk_talk_agc):
  * голос из браузера бывает и −30, и −5 dBFS в пиках, динамик маленький — нужен ровный громкий уровень.
- * Эхо: с AEC MPP (audio.c, aec=1, опора — петля I2S, см. ref_open) — полный дуплекс, микрофон не глушится.
+ * Эхо: если захват идёт с AEC (audio_aec_on) — полный дуплекс, микрофон не глушится.
  * Без AEC — полудуплекс: на время разговора и TALK_TAIL после звук микрофона камеры глушится (audio_mute) —
  * в живом звуке и в записи, иначе хозяин слышит своё эхо из динамика.
  */
@@ -744,7 +627,7 @@ static double vol_gain(int v)
 #define TALK_AGC_MIN -6.0
 #define TALK_AGC_FLOOR -50.0            /* dBFS RMS */
 #define TALK_AGC_UP 6.0                 /* дБ/с */
-#define TALK_LIMIT 0.89                 /* −1 dBFS */          /* глушение микрофона после разговора: хвост буфера ALSA и комнаты */
+#define TALK_LIMIT 0.89                 /* −1 dBFS */          /* глушение микрофона после разговора: хвост буфера вывода и комнаты */
 
 static struct {                         /* под mtx */
     int16_t ring[TALK_RING];
@@ -1055,8 +938,6 @@ done:
 
 static void *spk_thread(void *arg)
 {
-    int idle = 0;
-
     state_write();
     while (!th_stop) {
         int pending, sec = 0, vol = -1, repeat = 1;
@@ -1080,13 +961,6 @@ static void *spk_thread(void *arg)
             set_error("speaker is off (spk=0)");
         if (pending)
             state_write();
-        if (pending || ++idle >= AMP_CHECK) {
-            idle = 0;
-            if (ctl_get("SPK Switch") == 1) {
-                ctl_set("SPK Switch", 0);
-                msg("speaker: amplifier was left on (MPP or ALSA hook), switched off");
-            }
-        }
         if (st_dirty)
             state_write();
         usleep(talk_pending() ? 10000 : 50000);
@@ -1098,7 +972,7 @@ int spk_start(const struct spk_cfg *c)
 {
     sc = *c;
     unlink(SPK_CMD);
-    amp(0);                             /* после стокового хука или aplay SPK Switch мог остаться включённым */
+    hal_ao_stop();                      /* до первого запуска — «усилитель выключить»: он мог остаться включённым */
     th_stop = 0;
     if (pthread_create(&th, NULL, spk_thread, NULL)) {
         msg("speaker: cannot start thread");
