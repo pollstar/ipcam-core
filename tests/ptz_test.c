@@ -8,7 +8,6 @@
 #define PTZ_TEST 1
 #include "../src/core/ptz.c"
 
-#define PLAY 36
 #define STEP_US 20                      /* мкс на шаг: 1100 шагов — 22 мс */
 
 struct sim { int c, max, head, top, gap, play, left, dir; double t; };
@@ -79,28 +78,38 @@ static void settle(void)                /* команда принята, гол
     for (int i = 0; i < 2000 && !ptz_pos(&p, &t); i++)
         usleep(2000);
 }
+static void same_pan(const char *what, int want)
+{
+    int p, t;
+
+    checks++;
+    if (!ptz_pos(&p, &t) || p != want) {
+        fails++;
+        printf("FAIL %s: pan %d, ждали %d\n", what, p, want);
+    }
+}
 static void same(const char *what, int want)
 {
     int p, t, ok = ptz_pos(&p, &t);
 
     checks++;
-    if (!ok || t != m[TILT].head + m[TILT].play || p != m[PAN].head || (want >= 0 && t != want)) {
+    if (!ok || t != m[TILT].head + m[TILT].play || p != m[PAN].head + m[PAN].play || (want >= 0 && t != want)) {
         fails++;
-        printf("FAIL %s: ok %d, pan %d (голова %d), tilt %d (голова %d + %d), ждали %d\n", what, ok, p, m[PAN].head, t,
-               m[TILT].head, m[TILT].play, want);
+        printf("FAIL %s: ok %d, pan %d (голова %d + %d), tilt %d (голова %d + %d), ждали %d\n", what, ok, p, m[PAN].head,
+               m[PAN].play, t, m[TILT].head, m[TILT].play, want);
     }
 }
 
-static void suite(int play)
+static void suite(int pan_play, int play)
 {
     struct ptz_cfg c = { .pan_steps = 2000, .tilt_steps = 1100, .pan_deg = 350, .tilt_deg = 92, .period = 20,
-                         .tilt_backlash = play, .home_pan = -1, .home_tilt = 700 };
+                         .pan_backlash = pan_play, .tilt_backlash = play, .home_pan = -1, .home_tilt = 700 };
     char s[64];
     int h0;
 
     memset(&st, 0, sizeof(st));
     st.state = "off";
-    m[PAN] = (struct sim){ .head = 900, .top = 2050 };
+    m[PAN] = (struct sim){ .head = 900, .top = 2050 - pan_play, .play = pan_play, .gap = pan_play / 3 };
     m[TILT] = (struct sim){ .head = 500, .top = 1115 - play, .play = play, .gap = play / 2 };
     unlink(PTZ_POS);
     needs_home = 1;
@@ -113,9 +122,14 @@ static void suite(int play)
     cmd("goto 1000 800"); settle(); same("снова вверх", 800);
     cmd("goto 1000 1000"); settle();
     cmd("goto 1000 800"); settle(); same("та же точка сверху", 800);
+    cmd("goto 1300 800"); settle(); same("вправо", 800); same_pan("вправо", 1300);
+    cmd("goto 1000 800"); settle(); same("влево", 800); same_pan("влево", 1000);
+    cmd("step -1 0"); settle(); same("шаг влево", 800); same_pan("шаг влево", 999);
+    cmd("step 1 0"); settle(); same("шаг вправо", 800); same_pan("шаг вправо", 1000);
     cmd("step 0 -1"); settle(); same("шаг вниз", 799);
     cmd("step 0 1"); settle(); same("шаг вверх", 800);
     cmd("goto 0 0"); settle(); same("нижний предел", play + MARGIN);
+    same_pan("левый предел", pan_play + MARGIN);
     cmd("goto 1000 5000"); settle(); same("верхний предел", 1100 - MARGIN);
     srand(1);
     for (int i = 0; i < 40; i++) {      /* остановки в случайный момент, в том числе посреди люфта */
@@ -153,8 +167,9 @@ static void suite(int play)
 
 int main(void)
 {
-    suite(PLAY);
-    suite(0);
+    suite(18, 36);
+    suite(0, 36);
+    suite(0, 0);
     printf("%s  ptz: проверок %d, сбоев %d\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;
 }

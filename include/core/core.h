@@ -44,7 +44,7 @@ struct vrec_cfg {
 
 #if FEAT_PTZ
     int ptz, ptz_pan_steps, ptz_tilt_steps, ptz_pan_deg, ptz_tilt_deg, ptz_period;
-    int ptz_pan_reverse, ptz_pan_shift, ptz_tilt_shift, ptz_tilt_backlash;
+    int ptz_pan_reverse, ptz_pan_shift, ptz_tilt_shift, ptz_pan_backlash, ptz_tilt_backlash;
 #endif
 #if FEAT_ZOOM
     int zoom, zoom_ratio, zoom_limit, zoom_x, zoom_y, ae_trace;
