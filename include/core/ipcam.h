@@ -147,6 +147,7 @@ struct ptz_cfg {
     int pan_deg, tilt_deg;              /* полный ход в градусах (только для показа) */
     int period;                         /* период шага, единицы платформы */
     int pan_reverse;
+    int tilt_backlash;                  /* люфт tilt, шагов; 0 — не учитывать */
     int home_pan, home_tilt;            /* исходное после хоминга, шагов; -1 — середина pan, 64 % хода tilt */
     const char *presets;                /* файл пресетов (cgi-bin/api): «boot N» — после хоминга ехать в слот N */
     const char *last;                   /* последнее положение на карте: после хоминга ехать в него */

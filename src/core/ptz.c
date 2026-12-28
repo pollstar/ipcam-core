@@ -14,6 +14,11 @@
  * при 25 fps захват после хоминга не восстанавливался до перезапуска (2 из 2, на 15 fps — 0 из 2, 2026-11-18), поэтому
  * там 25 fps ждёт конца хоминга (ptz_homing); на ST426 восстанавливается сам, как только мотор встал (2026-12-26).
  *
+ * Люфт (pc.tilt_backlash, 0 — не учитывать): после смены направления мотор сначала выбирает зазор, голова стоит.
+ * Положение здесь — это положение головы, а счётчик HAL — мотора: счётчик = pos − gap, где gap — сколько шагов вверх
+ * мотор пройдёт вхолостую. Лишние шаги добавляет ax_start. Точка отсчёта — подход снизу, как после хоминга; в
+ * нижнем упоре pos равно люфту.
+ *
  * Команда: строка в /tmp/vrec.ptz (писать во временный файл и переименовывать), поток проверяет файл раз в 20 мс:
  *   goto <pan> <tilt>      абсолютное положение в шагах, -1 — ось не трогать
  *   step <dpan> <dtilt>    относительно цели
@@ -36,9 +41,15 @@
 #include "core/ipcam.h"
 #include "hal/hal_ptz.h"
 
+#ifndef PTZ_TEST
 #define PTZ_CMD "/tmp/vrec.ptz"
 #define PTZ_JSON "/tmp/vrec.ptz.json"
 #define PTZ_POS "/tmp/vrec.ptz.pos"
+#else                                   /* tests/ptz_test.c: файлы — в текущем каталоге */
+#define PTZ_CMD "ptz.cmd"
+#define PTZ_JSON "ptz.json"
+#define PTZ_POS "ptz.pos"
+#endif
 #define POLL_US 20000
 #define HOME_EXTRA_PCT 15               /* запас хода в упор при хоминге */
 #define MARGIN 3                        /* программный предел — столько шагов не доезжать до упора */
@@ -51,8 +62,11 @@ struct axis {
     int max;                            /* полный ход между упорами, шагов */
     int pos;                            /* положение, когда ось стоит; на ходу — начало хода */
     int target;
-    int busy, n, plus;                  /* идёт ход на n шагов, plus — в сторону «+» */
-    int done;                           /* пройдено шагов (на ходу — по счётчику HAL) */
+    int busy, n, plus;                  /* идёт ход головы на n шагов, plus — в сторону «+» */
+    int done;                           /* пройдено шагов мотора вместе с люфтом (на ходу — по счётчику HAL) */
+    int play;                           /* люфт, шагов */
+    int gap;                            /* не выбрано вверх: 0 — ось подошла снизу, play — сверху; на ходу — начало хода */
+    int slack;                          /* шагов вхолостую в начале этого хода */
 };
 static struct {
     struct axis ax[2];
@@ -66,6 +80,8 @@ static pthread_t th;
 static int th_on;
 static volatile int quit;
 
+static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
+
 /* ---------- моторы ---------- */
 
 /* Обёртка вызовов HAL: ошибка копится в hw_err и проверяется в конце прохода; hw_ops — были ли вызовы вообще. */
@@ -78,23 +94,29 @@ static int hw(int rc)
     return rc;
 }
 
-/* Пройдено шагов текущего хода оси i. */
+/* Пройдено шагов мотора в текущем ходе оси i. */
 static int ax_done(const struct axis *a, int i)
 {
     int c, d;
 
     if (hw(hal_ptz_pos(i, &c)) < 0)
         return a->done;
-    d = a->plus ? c - a->pos : a->pos - c;
-    return d < 0 ? 0 : d > a->n ? a->n : d;
+    d = c - (a->pos - a->gap);
+    if (!a->plus)
+        d = -d;
+    return d < 0 ? 0 : d > a->n + a->slack ? a->n + a->slack : d;
+}
+
+/* Сколько из done шагов мотора прошла голова. */
+static int ax_head(const struct axis *a, int done)
+{
+    return done > a->slack ? done - a->slack : 0;
 }
 
 /* ---------- оси ---------- */
 
-static int lo(int i) { (void)i; return MARGIN; }
+static int lo(int i) { return st.ax[i].play + MARGIN; }    /* нижний упор — на pos = play */
 static int hi(int i) { return st.ax[i].max - MARGIN; }
-
-static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 
 /* Начало хода — разбудить поток OSD (ptz_wait): маски с @ должны получить запас сразу, а не через опрос (osd.c). */
 static pthread_mutex_t ev_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -170,7 +192,7 @@ int ptz_wait(unsigned *seq, long us)
     return woke;
 }
 
-/* Начать ход оси на delta шагов (без пределов — их проверяет вызывающий). Под st_mtx. */
+/* Начать ход головы на delta шагов (без пределов — их проверяет вызывающий). Под st_mtx. */
 static void ax_start(int i, int delta)
 {
     struct axis *a = &st.ax[i];
@@ -180,7 +202,8 @@ static void ax_start(int i, int delta)
     a->n = abs(delta);
     a->plus = delta > 0;
     a->done = 0;
-    hw(hal_ptz_move(i, delta));
+    a->slack = a->plus ? a->gap : a->play - a->gap;
+    hw(hal_ptz_move(i, a->plus ? delta + a->slack : delta - a->slack));
 }
 
 /* Ход закончен или прерван: положение = начало ± пройдено. */
@@ -188,7 +211,8 @@ static void ax_finish(int i, int done)
 {
     struct axis *a = &st.ax[i];
 
-    a->pos += a->plus ? done : -done;
+    a->pos += a->plus ? ax_head(a, done) : -ax_head(a, done);
+    a->gap = clampi(a->plus ? a->gap - done : a->gap + done, 0, a->play);
     a->busy = 0;
     a->done = 0;
 }
@@ -197,7 +221,7 @@ static int ax_now(int i)
 {
     const struct axis *a = &st.ax[i];
 
-    return a->busy ? a->pos + (a->plus ? a->done : -a->done) : a->pos;
+    return a->busy ? a->pos + (a->plus ? 1 : -1) * ax_head(a, a->done) : a->pos;
 }
 
 /* Остановить ось на ходу. Под st_mtx. */
@@ -246,7 +270,14 @@ static void pos_save(void)
         return;
     }
     snprintf(buf, sizeof(buf), "%d %d %d %d\n", st.ax[PAN].pos, st.ax[TILT].pos, st.ax[PAN].max, st.ax[TILT].max);
-    file_put(PTZ_POS, buf, 0);
+    if (st.ax[TILT].play) {             /* с какой стороны подошли: без этого после перезапуска положение неизвестно */
+        char b[96];
+
+        snprintf(b, sizeof(b), "%.*s %d %d\n", (int)strcspn(buf, "\n"), buf, st.ax[TILT].gap, st.ax[TILT].play);
+        file_put(PTZ_POS, b, 0);
+    } else {
+        file_put(PTZ_POS, buf, 0);
+    }
     if (pc.last && (st.ax[PAN].pos != last_saved[PAN] || st.ax[TILT].pos != last_saved[TILT])) {
         memcpy(last_buf, buf, sizeof(last_buf));
         last_pend[PAN] = st.ax[PAN].pos;
@@ -293,19 +324,19 @@ static int last_load(int *p, int *t)
     return rc;
 }
 
-/* Сохранённое положение годится, если драйвер не сбрасывался и ход осей тот же. */
+/* Сохранённое положение годится, если драйвер не сбрасывался, ход осей и люфт те же. */
 static int pos_load(void)
 {
-    int p, t, mp, mt;
+    int p, t, mp, mt, n, gap = 0, play = 0;
     FILE *f = fopen(PTZ_POS, "r");
 
     if (!f)
         return -1;
-    if (fscanf(f, "%d %d %d %d", &p, &t, &mp, &mt) != 4)
-        mp = -1;
+    n = fscanf(f, "%d %d %d %d %d %d", &p, &t, &mp, &mt, &gap, &play);
     fclose(f);
-    if (mp != st.ax[PAN].max || mt != st.ax[TILT].max)
+    if ((n != 4 && n != 6) || mp != st.ax[PAN].max || mt != st.ax[TILT].max || play != st.ax[TILT].play)
         return -1;
+    st.ax[TILT].gap = clampi(gap, 0, play);
     st.ax[PAN].pos = st.ax[PAN].target = clampi(p, 0, mp);
     st.ax[TILT].pos = st.ax[TILT].target = clampi(t, 0, mt);
     return 0;
@@ -398,9 +429,12 @@ static void home_begin(void)
         HOME_EXTRA_PCT);
     for (i = 0; i < 2; i++) {
         ax_stop(i);
-        st.ax[i].pos = st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100;     /* заведомо дальше любого места: до 0 — в упор */
-        hw(hal_ptz_set_pos(i, st.ax[i].pos));
-        ax_start(i, -st.ax[i].pos);
+        int n = st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100;    /* заведомо дальше любого места: до 0 — в упор */
+
+        st.ax[i].gap = st.ax[i].play;   /* люфт — в том же запасе */
+        st.ax[i].pos = n + st.ax[i].gap;
+        hw(hal_ptz_set_pos(i, n));
+        ax_start(i, -n);
     }
 }
 
@@ -502,7 +536,7 @@ static void *ptz_thread(void *arg)
         int p, t;
 
         for (i = 0; i < 2; i++)
-            hw(hal_ptz_set_pos(i, st.ax[i].pos));
+            hw(hal_ptz_set_pos(i, st.ax[i].pos - st.ax[i].gap));
         st.homed = 1;
         st.state = "idle";
         msg("ptz: position from %s: pan %d, tilt %d, no homing", PTZ_POS, st.ax[PAN].pos, st.ax[TILT].pos);
@@ -566,8 +600,10 @@ static void *ptz_thread(void *arg)
                     "until homing (restart vrec)", HOME_RETRY);
                 changed = 1;
             }
-            for (i = 0; i < 2; i++)
-                hw(hal_ptz_set_pos(i, st.ax[i].pos = 0));       /* обе оси в упоре */
+            for (i = 0; i < 2; i++) {                           /* обе оси в упоре, зазор выбран вниз */
+                st.ax[i].pos = st.ax[i].gap = st.ax[i].play;
+                hw(hal_ptz_set_pos(i, 0));
+            }
             {
                 int p = pc.home_pan < 0 ? st.ax[PAN].max / 2 : pc.home_pan;
                 int t = pc.home_tilt < 0 ? st.ax[TILT].max * 64 / 100 : pc.home_tilt;
@@ -757,6 +793,7 @@ int ptz_start(const struct ptz_cfg *c)
     pc = *c;
     st.ax[PAN].max = pc.pan_steps;
     st.ax[TILT].max = pc.tilt_steps;
+    st.ax[TILT].play = pc.tilt_backlash;
     quit = 0;
     if (pthread_create(&th, NULL, ptz_thread, NULL)) {
         msg("ptz: pthread_create failed");

@@ -242,6 +242,7 @@ static const struct opt opts[] = {
     { "ptz_pan_reverse",'#', T_INT, &cfg.ptz_pan_reverse, 0, 1 },   /* left/right в API наоборот (только cgi-bin/api) */
     { "ptz_pan_shift", 0, T_INT, &cfg.ptz_pan_shift, -5000, 5000 },  /* зоны за сценой: доля кадра на шаг pan × 1e5 */
     { "ptz_tilt_shift", 0, T_INT, &cfg.ptz_tilt_shift, -5000, 5000 },  /* то же на шаг tilt; 0 — зоны не едут */
+    { "ptz_tilt_backlash", 0, T_INT, &cfg.ptz_tilt_backlash, 0, 200 },  /* люфт tilt, шагов (ptz.c); 0 — не учитывать */
 #endif
 #if FEAT_AUDIO
     { "audio",     '$', T_STR, cfg.audio,      0, sizeof(cfg.audio) },   /* off | aac | g711a (audio.c, 5.20) */

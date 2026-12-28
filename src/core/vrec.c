@@ -233,6 +233,7 @@ static void start_ptz(void)
         struct ptz_cfg zc = { .pan_steps = cfg.ptz_pan_steps, .tilt_steps = cfg.ptz_tilt_steps,
                               .pan_deg = cfg.ptz_pan_deg, .tilt_deg = cfg.ptz_tilt_deg,
                               .period = cfg.ptz_period, .pan_reverse = cfg.ptz_pan_reverse,
+                              .tilt_backlash = cfg.ptz_tilt_backlash,
                               .home_pan = -1, .home_tilt = -1, .presets = PTZ_PRESETS, .last = PTZ_LAST };
 
         if (ptz_start(&zc) == 0)

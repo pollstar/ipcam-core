@@ -28,8 +28,8 @@ MAKEFLAGS += --no-print-directory
 FEATS := PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT PHOTO OSD
 SETS  := none st426 v851se $(FEATS:%=only_%) $(FEATS:%=no_%) $(if $(BOARD),board)
 
-.PHONY: check check-audio clean scripts $(SETS:%=check-%)
-check: $(SETS:%=check-%) scripts check-audio
+.PHONY: check check-audio check-ptz clean scripts $(SETS:%=check-%)
+check: $(SETS:%=check-%) scripts check-audio check-ptz
 	@echo "make check: наборов $(words $(SETS)), всё в порядке$(if $(filter 0,$(NET)), (БЕЗ rtsp и webrtc: NET=0))"
 
 SUB = @+$(MAKE) -f $(ROOT)/tests/check.mk CORE=$(ROOT) O=$(O) SET=$(@:check-%=%)
@@ -76,6 +76,13 @@ check-audio: $(O)/aacenc/cppflags
 	    src/core/util.c src/core/json.c $(O)/aacenc/lib/libvo-aacenc.a -lpthread -lm -o $(AT)/audio_test
 	@for c in aac g711a; do $(AT)/audio_test $$c $(AT)/$$c.bin > $(AT)/$$c.json 2> $(AT)/$$c.log \
 	    && python3 -I tests/audio_check.py $(AT)/$$c.json $(AT)/$$c.bin $$c || { cat $(AT)/$$c.log >&2; exit 1; }; done
+
+# ptz.c в работе: подставные моторы с люфтом и упорами. Файлы команд и состояния — в каталоге теста, не в /tmp.
+check-ptz:
+	@mkdir -p $(O)/ptz
+	@gcc -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc/core \
+	    -DFEAT_PTZ=1 tests/ptz_test.c src/core/util.c src/core/json.c -lpthread -lm -o $(O)/ptz/ptz_test
+	@cd $(O)/ptz && ./ptz_test 2> ptz.log || { tail -20 $(O)/ptz/ptz.log >&2; exit 1; }
 
 # Скрипты камеры исполняет busybox ash, на ПК ближайший к нему — sh (dash).
 SCRIPTS := $(wildcard $(addprefix $(ROOT)/,api.d/*.sh lib/*.sh runtime/*.sh runtime/app/*.sh tools/*.sh www/cgi-bin/api))
