@@ -37,6 +37,12 @@ $(BUILD)/core_webrtc.o: $(O)/webrtc/cppflags
 NET_LIBS += $(addprefix $(O)/webrtc/lib/lib,mbedtls.a mbedx509.a mbedcrypto.a srtp2.a)
 endif
 
+ifneq ($(filter 1,$(FEAT_AUDIO)),)
+$(BUILD)/core_audio.o: CPPFLAGS += @$(O)/aacenc/cppflags
+$(BUILD)/core_audio.o: $(O)/aacenc/cppflags
+NET_LIBS += $(O)/aacenc/lib/libvo-aacenc.a
+endif
+
 $(BUILD)/%.o: $(CORE)/tests/stubs/%.c | $(BUILD)
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
 

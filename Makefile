@@ -12,7 +12,7 @@
 ROOT := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 O    := $(ROOT)/out/check
 NET  ?= 1
-# Архивы исходников live555, mbedTLS и libsrtp: ссылки — в шапках tools/build_live555.sh и build_webrtc.sh.
+# Архивы исходников live555, mbedTLS, libsrtp и vo-aacenc: ссылки — в шапках tools/build_*.sh.
 DL   ?= $(HOME)/openipc_v851se/sdk/dl
 # Префикс нужен скриптам сборки библиотек: пустой они не принимают.
 HOST_CROSS ?= $(shell gcc -dumpmachine)-
@@ -28,8 +28,8 @@ MAKEFLAGS += --no-print-directory
 FEATS := PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT PHOTO OSD
 SETS  := none st426 v851se $(FEATS:%=only_%) $(FEATS:%=no_%) $(if $(BOARD),board)
 
-.PHONY: check clean scripts $(SETS:%=check-%)
-check: $(SETS:%=check-%) scripts
+.PHONY: check check-audio clean scripts $(SETS:%=check-%)
+check: $(SETS:%=check-%) scripts check-audio
 	@echo "make check: наборов $(words $(SETS)), всё в порядке$(if $(filter 0,$(NET)), (БЕЗ rtsp и webrtc: NET=0))"
 
 SUB = @+$(MAKE) -f $(ROOT)/tests/check.mk CORE=$(ROOT) O=$(O) SET=$(@:check-%=%)
@@ -38,6 +38,9 @@ NONET := FEAT_RTSP=0 FEAT_WEBRTC=0
 ifneq ($(NET),0)
 NETLIBS := $(O)/live555/cppflags $(O)/webrtc/cppflags
 endif
+
+# Кодер AAC нужен любому набору с FEAT_AUDIO, в том числе без сети.
+$(filter-out check-none,$(SETS:%=check-%)): $(O)/aacenc/cppflags
 
 check-none:
 	$(SUB) BOARD_MK=$(ROOT)/tests/boards/none.mk
@@ -55,12 +58,24 @@ $(FEATS:%=check-no_%): check-no_%:
 LIB_ENV = env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL CROSS=$(HOST_CROSS) DL="$(DL)" OPT=-O1 CXXWARN=-w
 $(O)/live555/cppflags: $(ROOT)/tools/build_live555.sh $(wildcard $(ROOT)/tools/live555-patches/*)
 $(O)/webrtc/cppflags: $(ROOT)/tools/build_webrtc.sh $(wildcard $(ROOT)/tools/webrtc/*)
-$(O)/live555/cppflags $(O)/webrtc/cppflags:
+$(O)/aacenc/cppflags: $(ROOT)/tools/build_aacenc.sh
+$(O)/live555/cppflags $(O)/webrtc/cppflags $(O)/aacenc/cppflags:
 	@mkdir -p $(@D); echo "сборка $(notdir $(@D)) для ПК (один раз)"
 	@$(LIB_ENV) DEST=$(@D) sh $< > $(@D).log 2>&1 \
 	    || { rm -f $@; tail -15 $(@D).log >&2; \
 	         echo "$(notdir $(@D)) не собран, журнал: $(@D).log. Нет архивов — DL=<каталог> или NET=0" >&2; exit 1; }
 	@touch $@
+
+# audio.c в работе: подставной микрофон, настоящий кодер. Нужен ffmpeg; наборы идут по очереди — у audio.c общие
+# файлы в /tmp.
+AT := $(O)/audio
+check-audio: $(O)/aacenc/cppflags
+	@mkdir -p $(AT)
+	@gcc -O1 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc/core \
+	    -DFEAT_AUDIO=1 -DFEAT_RTSP=1 -DFEAT_WEBRTC=1 @$(O)/aacenc/cppflags tests/audio_test.c src/core/audio.c \
+	    src/core/util.c src/core/json.c $(O)/aacenc/lib/libvo-aacenc.a -lpthread -lm -o $(AT)/audio_test
+	@for c in aac g711a; do $(AT)/audio_test $$c $(AT)/$$c.bin > $(AT)/$$c.json 2> $(AT)/$$c.log \
+	    && python3 -I tests/audio_check.py $(AT)/$$c.json $(AT)/$$c.bin $$c || { cat $(AT)/$$c.log >&2; exit 1; }; done
 
 # Скрипты камеры исполняет busybox ash, на ПК ближайший к нему — sh (dash).
 SCRIPTS := $(wildcard $(addprefix $(ROOT)/,api.d/*.sh lib/*.sh runtime/*.sh runtime/app/*.sh tools/*.sh www/cgi-bin/api))

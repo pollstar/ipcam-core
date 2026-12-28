@@ -1,10 +1,9 @@
 # Ещё не разделённое
 
-Каталог пуст: `osd.c`, `conf.c`, `vrec.c`, `pipe.c`, `record.c`, `light.c`, `ptz.c` и `photo.c` уже отделены от MPP Allwinner и лежат
+Каталог пуст: `osd.c`, `conf.c`, `vrec.c`, `pipe.c`, `record.c`, `light.c`, `ptz.c`, `photo.c` и `audio.c` уже отделены от MPP Allwinner и лежат
 в `src/core/`.
 
-Остальные общие по смыслу модули (`audio.c`, `zoom.c`) сюда ещё не
-переносились — они в проекте платы V851SE (`openipc_v851se/app/src/vrec/`). Каталог оставлен как место для следующего переносимого
+Остался `zoom.c`: он ещё в проекте платы V851SE (`openipc_v851se/app/src/vrec/`). Каталог оставлен как место для следующего переносимого
 модуля и как напоминание, что перенос не закончен.
 
 ## Что осталось за V851SE при переносе `vrec.c`
@@ -65,6 +64,19 @@
   сети, он один на оба сенсора — поэтому между `run` и `release` другой источник не запускается.
 
 Из `/tmp/vrec.json` ушли `vipp`, `frames` и `post_cpu_ms`; `model` — вид сети от HAL, `input` — без «nv12»/«nv21».
+
+## Что осталось за V851SE при переносе `audio.c`
+
+Общий `audio.c` берёт PCM через `hal_ai_*` и кодирует сам (vo-aacenc, свой A-law). Сам V851SE собирается со своей
+копией (`openipc_v851se/app/src/vrec/audio.c`). При переводе в его `hal_audio.c` уйдёт:
+
+- `AW_MPI_AI_*` вместе с AEC и ANS (`ai_aec_en`, `aec_delay_ms`, `ai_ans_en`) — `hal_ai_start`, `hal_ai_get`,
+  `hal_ai_release`;
+- микшер ALSA: `MIC1 gain volume` — `hal_ai_gain`, `MIC1 Switch` — включить в `hal_ai_start`, выключить в
+  `hal_ai_stop`, в том числе без `start`;
+- `AW_MPI_AENC_*` не нужен. Оставить аппаратный кодер — значит вернуть пакеты в контракт; пока незачем.
+
+Из копии не перенесён отдельный поток пакетов: кодирование идёт в потоке захвата.
 
 ## Как переносить
 

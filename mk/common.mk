@@ -58,7 +58,7 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (audio, zoom), пока живут в проекте платы V851SE и
+# (zoom), пока живут в проекте платы V851SE и
 # переносятся сюда по одному; см. src/plat-pending/README.md.
 #
 # conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
@@ -71,6 +71,8 @@ CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),npu coco)
 # Разбор выхода YOLO зовёт HAL платы. NPU_YOLO := 1 — в board.mk той, у которой сети YOLO.
 CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),$(if $(filter 1,$(NPU_YOLO)),yolo))
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
+# Кодер AAC — vo-aacenc (tools/build_aacenc.sh). Его cppflags и .a подключает Makefile платы, как у live555.
+CORE_MODS += $(if $(filter 1,$(FEAT_AUDIO)),audio)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
 CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)
 CORE_MODS += $(if $(filter 1,$(FEAT_PHOTO)),photo)

@@ -38,6 +38,7 @@ void hal_snap_release(struct pipe *p, struct hal_snap *s) {}
 
 int hal_ai_start(const struct hal_audio_cfg *c) { return -1; }
 void hal_ai_stop(void) {}
+int hal_ai_gain(int mic_gain) { return -1; }
 int hal_ai_get(const void **data, unsigned *len, uint64_t *pts_us, int timeout_ms) { return 0; }
 void hal_ai_release(void) {}
 int hal_ao_start(const struct hal_audio_cfg *c) { return -1; }

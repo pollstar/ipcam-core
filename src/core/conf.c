@@ -534,11 +534,12 @@ static int check_cfg(void)
         fprintf(stderr, "vrec: audio_rate must be 8000 or 16000\n");
         return -1;
     }
-    if (cfg.audio_record && strcmp(cfg.audio, "aac")) {
+    /* С audio=off запись звука — просто сохранённый выбор: иначе звук нельзя было бы выключить, не сняв её. */
+    if (cfg.audio_record && strcmp(cfg.audio, "aac") && strcmp(cfg.audio, "off")) {
         fprintf(stderr, "vrec: audio_record=1 needs audio=aac (sound in MPEG-TS files)\n");
         return -1;
     }
-    if (cfg.audio_record && strcmp(cfg.container, "ts")) {
+    if (cfg.audio_record && strcmp(cfg.audio, "off") && strcmp(cfg.container, "ts")) {
         fprintf(stderr, "vrec: audio_record=1 needs container=ts\n");
         return -1;
     }
