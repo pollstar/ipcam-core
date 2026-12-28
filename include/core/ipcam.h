@@ -119,19 +119,16 @@ void store_json(FILE *f);               /* объект для /tmp/vrec.json */
 
 #if FEAT_NPU
 struct npu_cfg {
-    int vipp, fps, rot180;              /* основной конвейер: VIPP, fps, поворот */
-    int rate;                           /* прогонов NPU в секунду на сенсор */
-    int main;                           /* искать людей на основном (иначе только на gun) */
-    int thr_pct, gun_thr_pct;           /* порог score, %: основной, gun */
-    const char *model;                  /* модель NBG: стоковая людей или darknet YOLO (npu/yolo.h) */
-    int gun, gun_vipp, gun_fps, gun_rot180;  /* gun: искать людей и на нём (его конвейер запущен) */
-    int width, height, gun_width, gun_height;   /* кадры конвейеров: пропорции для letterbox */
-    char classes[160];                  /* npu_classes: имена COCO через запятую; у модели с одним классом не нужен */
+    struct pipe *pipe[2];               /* где искать: 0 — основной, 1 — gun; NULL — не искать */
+    int thr_pct[2];                     /* порог score, % */
+    int rate;                           /* прогонов в секунду на конвейер */
+    const char *model;                  /* файл модели, формат — у платы (hal_npu) */
+    const char *classes;                /* npu_classes: имена через запятую; у модели с одним классом не нужен */
 };
 
 int npu_start(const struct npu_cfg *c); /* после запуска конвейеров */
 void npu_stop(void);                    /* до остановки конвейеров */
-void npu_drop(int src);                 /* до остановки VI конвейера src на ходу (gun при нехватке памяти) */
+void npu_drop(int src);                 /* до остановки конвейера src на ходу (gun при нехватке памяти) */
 void npu_json(FILE *f, int src);        /* объект для /tmp/vrec.json: src 0 — "npu", 1 — "npu_gun" */
 void vrec_person_seen(int src);         /* event.c: люди в кадре src на этом прогоне (продлевает событие записи) */
 

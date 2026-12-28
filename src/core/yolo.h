@@ -1,6 +1,6 @@
 /*
  * Декодеры выходов YOLO для NPU (ROADMAP_SD 5.13, 5.37). Без зависимостей от VIPLite: описание входов и
- * выходов модели передаёт вызывающий (npu.c, vip_probe.c).
+ * выходов модели передаёт вызывающий (hal_npu.c платы). Собирается только при NPU_YOLO := 1 в board.mk.
  *
  * Поддержаны два вида моделей NBG, вид определяется по выходам (yolo_model_detect):
  *
@@ -71,8 +71,6 @@ int yolo_decode_model(const struct yolo_model *m, const void *const *outs, float
 #define YOLO_LABEL_LEN 16
 /* Имя класса: COCO при 80 классах, "person" при одном, иначе "classN" в buf (YOLO_LABEL_LEN хватает). */
 const char *yolo_label(const struct yolo_model *m, int cls, char *buf, size_t size);
-/* Номер класса COCO по имени (person, car, dog, ...), -1 — нет такого. */
-int yolo_coco_index(const char *name);
 
 /* Стоковая модель людей: выход fp32 [YOLO_ROWS][6] (vip_probe -d). */
 int yolo_decode(const float *out, float thr, float iou_thr, struct yolo_box *boxes, int max);

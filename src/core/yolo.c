@@ -1,5 +1,6 @@
 /* Декодеры выходов YOLO (YOLOv5-Lite стока и darknet yolov3), см. yolo.h. */
 #include "yolo.h"
+#include "coco.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -8,18 +9,6 @@
 
 /* Кандидатов до NMS бывает несколько десятков; больше этого числа берём лучшие. */
 #define MAX_CAND 256
-
-static const char *const coco[YOLO_MAX_CLASSES] = {
-    "person", "bicycle", "car", "motorbike", "aeroplane", "bus", "train", "truck", "boat", "traffic light",
-    "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
-    "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
-    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard", "surfboard",
-    "tennis racket", "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
-    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "sofa",
-    "pottedplant", "bed", "diningtable", "toilet", "tvmonitor", "laptop", "mouse", "remote", "keyboard",
-    "cell phone", "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors",
-    "teddy bear", "hair drier", "toothbrush",
-};
 
 /* YOLOv5: якоря по страйдам 8, 16, 32. */
 static const struct { int stride; float anchor[3][2]; } v5[3] = {
@@ -39,19 +28,11 @@ static float sigm(float v) { return 1.0f / (1.0f + expf(-v)); }
 const char *yolo_label(const struct yolo_model *m, int cls, char *buf, size_t size)
 {
     if (m && m->classes == YOLO_MAX_CLASSES && cls >= 0 && cls < YOLO_MAX_CLASSES)
-        return coco[cls];
+        return coco_name(cls);
     if ((!m || m->classes == 1) && cls == 0)
         return "person";
     snprintf(buf, size, "class%d", cls);    /* в буфер вызывающего: зовут из двух потоков */
     return buf;
-}
-
-int yolo_coco_index(const char *name)
-{
-    for (int i = 0; i < YOLO_MAX_CLASSES; i++)
-        if (!strcmp(name, coco[i]))
-            return i;
-    return -1;
 }
 
 int yolo_model_detect(struct yolo_model *m, const struct yolo_io *in, int nin, const struct yolo_io *out, int nout,

@@ -282,28 +282,18 @@ static void start_npu(void)
     struct npu_cfg nc;
 
     memset(&nc, 0, sizeof(nc));
-    nc.vipp = pipes[0].vipp;
-    nc.fps = pipes[0].fps;
-    nc.rot180 = pipes[0].rot180;
     nc.rate = cfg.npu_rate;
-    nc.main = cfg.npu && pipes[0].thread_on;
-    nc.thr_pct = cfg.npu_thr;
     nc.model = cfg.npu_model;
-    nc.width = pipes[0].width;
-    nc.height = pipes[0].height;
-    snprintf(nc.classes, sizeof(nc.classes), "%s", cfg.npu_classes);
+    nc.classes = cfg.npu_classes;
+    nc.thr_pct[0] = cfg.npu_thr;
+    if (cfg.npu && pipes[0].thread_on)
+        nc.pipe[0] = &pipes[0];
 #if FEAT_GUN
-    nc.gun_thr_pct = cfg.gun_npu_thr;
-    if (cfg.npu_gun && npipes > 1 && pipes[1].thread_on) {
-        nc.gun_width = pipes[1].width;
-        nc.gun_height = pipes[1].height;
-        nc.gun = 1;
-        nc.gun_vipp = pipes[1].vipp;
-        nc.gun_fps = pipes[1].fps;
-        nc.gun_rot180 = pipes[1].rot180;
-    }
+    nc.thr_pct[1] = cfg.gun_npu_thr;
+    if (cfg.npu_gun && npipes > 1 && pipes[1].thread_on)
+        nc.pipe[1] = &pipes[1];
 #endif
-    if (nc.main || nc.gun)
+    if (nc.pipe[0] || nc.pipe[1])
         npu_start(&nc);
 #endif
 }

@@ -16,7 +16,7 @@
 #include "core/core.h"
 #include "core/defaults.h"
 #include "webrtc.h"
-#include "yolo.h"
+#include "coco.h"
 
 struct vrec_cfg cfg;                    /* заполняется board_defaults из load_conf / parse_args */
 
@@ -468,14 +468,14 @@ static int check_cfg(void)
         return -1;
     }
 #if FEAT_NPU
-    {                                       /* npu_classes: имена COCO (yolo.c) или classN, через запятую */
+    {                                       /* npu_classes: имена COCO (coco.c) или classN, через запятую */
         char buf[sizeof(cfg.npu_classes)], *t, *save = NULL;
 
         snprintf(buf, sizeof(buf), "%s", cfg.npu_classes);
         for (t = strtok_r(buf, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
             while (*t == ' ')
                 t++;
-            if (yolo_coco_index(t) < 0 && (strncmp(t, "class", 5) || t[5] < '0' || t[5] > '9')) {
+            if (coco_index(t) < 0 && (strncmp(t, "class", 5) || t[5] < '0' || t[5] > '9')) {
                 fprintf(stderr, "vrec: npu_classes: unknown class '%s' (COCO names: person, car, truck, bus, "
                         "motorbike, bicycle, cat, dog, bird, ...)\n", t);
                 return -1;

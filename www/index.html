@@ -548,7 +548,7 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
   <section id="ai">
     <form id="aiform" class="grid" onsubmit="save(event)">
       <div class="card" id="n-model-card">
-        <h2 data-help="Одна модель на оба сенсора: NPU один, кадры сенсоров идут в него по очереди. Стоковая модель (/usr/bin/ai) находит только людей. Свои модели (*.nb, скомпилированные под этот NPU) — в custom/app/models на карте; vrec сам определяет вид модели (YOLOv5-Lite стока или darknet YOLO) по её входам и выходам. Модель не подошла — ошибка видна в карточках сенсоров ниже.">Модель NPU</h2>
+        <h2 data-help="Одна модель на оба сенсора: NPU один, кадры сенсоров идут в него по очереди. Стоковая модель находит только людей. Свои модели, скомпилированные под этот NPU, — в custom/app/models на карте. Модель не подошла — ошибка видна в карточках сенсоров ниже.">Модель NPU</h2>
         <dl>
           <dt>Сейчас</dt><dd id="n-model-now">—</dd>
         </dl>
@@ -1254,9 +1254,9 @@ const FIELDS = [
   ['gun_bitrate', 'gun', 'Битрейт, кбит/с', [0, 16384], 'CBR; 0 — по размеру кадра и fps'],
   ['gun_ae_min_fps', 'gun', 'В темноте не ниже, fps', 'sel', [[-1, 'как у основного'], [0, 'как в тюнинге ISP'], [10, '10'], [15, '15'], [20, '20'], [25, '25']], 'выше — плавнее, но темнее ночью'],
   ['gun_rotate', 'gun', 'Повернуть на 180°', 'bool'],
-  ['npu_model', 'npumodel', 'Модель', 'model', 'файл *.nb; список — /usr/bin/ai (сток) и custom/app/models на карте'],
+  ['npu_model', 'npumodel', 'Модель', 'model', 'файл модели; список — /usr/bin/ai (сток) и custom/app/models на карте'],
   ['npu_classes', 'npumodel', 'Классы', 'text', 'на что срабатывают события, фото и запись, через запятую: person, car, truck, bus, motorbike, bicycle, cat, dog, bird, horse… (названия COCO). Стоковая модель знает только людей — для неё не важно'],
-  ['npu_rate', 'npumodel', 'Прогонов в секунду', [1, 15], 'на каждый сенсор; стоковая модель — ~10 мс на прогон, yolov3-tiny — ~28 мс'],
+  ['npu_rate', 'npumodel', 'Прогонов в секунду', [1, 15], 'на каждый сенсор; время прогона — в карточке ниже'],
   ['npu', 'npu', 'Искать', 'bool'],
   ['npu_thr', 'npu', 'Порог, %', [10, 95], 'уверенность модели'],
   ['npu_photo', 'npu', 'Фото при появлении', 'bool', 'не чаще раза в 10 с'],
@@ -1288,7 +1288,7 @@ function input(f, val) {
   if (t === 'fps') return `<select name="${k}">${fpsOpts(sizeOf(f[4], V.saved), val)}</select>`;
   if (t === 'model') {         // модели NPU из GET npu/models; сохранённая, которой нет в списке, — тоже в списке
     const l = NPU_MODELS.slice();
-    if (val && !l.some(m => m.path === val)) l.push({ path: val, name: val.replace(/^.*\//, '').replace(/\.nb$/, ''), missing: true });
+    if (val && !l.some(m => m.path === val)) l.push({ path: val, name: val.replace(/^.*\//, '').replace(/\.nbg?$/, ''), missing: true });
     return `<select name="${k}">${l.map(m => `<option value="${esc(m.path)}" ${m.path === val ? 'selected' : ''}>${esc(m.name)}${
       m.stock ? ' (сток)' : m.missing ? ' (нет файла)' : ''}${m.size ? ', ' + (m.size / 1048576).toFixed(1) + ' МБ' : ''}</option>`).join('')}</select>`;
   }
@@ -1396,7 +1396,7 @@ function showNpu(v, c) {
   {                         // модель: вид и вход — из работающего vrec (npu или npu_gun)
     const n = [npuOf(v, 'main'), npuOf(v, 'gun')].find(x => x && x.model);
     const file = c && c.npu_model ? c.npu_model.replace(/^.*\//, '') : '—';
-    $('n-model-now').textContent = n ? `${file}: ${n.model === 'yolo' ? 'darknet YOLO' : 'YOLOv5-Lite'}, вход ${n.input.toUpperCase()}, классов ${n.classes}` +
+    $('n-model-now').textContent = n ? `${file}: ${{ yolo: 'darknet YOLO', v5lite: 'YOLOv5-Lite', ssd: 'SSD' }[n.model] || n.model}, вход ${n.input.toUpperCase()}, классов ${n.classes}` +
       (n.classes > 1 ? `, события: ${c.npu_classes || 'person'}` : '') : file + ' (не загружена)';
   }
   for (const src of ['main', 'gun']) {

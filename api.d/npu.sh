@@ -1,18 +1,18 @@
 # cgi-bin/api: npu, npu/frame, npu/models. Подключается из api (use npu), сам не запускается: общие функции и
 # переменные (reply, fail, param, app_pid, $TMP, ...) — там.
 
-# Модели NPU (ROADMAP_SD 5.37): стоковые в /usr/bin/ai и свои на карте в custom/app/models, файлы *.nb.
+# Модели NPU (ROADMAP_SD 5.37): стоковые в /usr/bin/ai и свои на карте в custom/app/models, файлы *.nb (VeriSilicon) и *.nbg (Fullhan).
 NPU_MODEL_DIRS="/usr/bin/ai $APPDIR/models"
 
 do_npu_models() {
     need GET
     list=
     for d in $NPU_MODEL_DIRS; do
-        for f in "$d"/*.nb; do
+        for f in "$d"/*.nb "$d"/*.nbg; do
             [ -f "$f" ] || continue
             case "$f" in *[\"\\]*) continue ;; esac
             sz=$(ls -ln "$f" | awk '{ print $5 }')
-            list="$list{\"path\":$(js "$f"),\"name\":$(js "$(basename "$f" .nb)"),\"size\":${sz:-0},\"stock\":$([ "$d" = /usr/bin/ai ] && echo true || echo false)},"
+            list="$list{\"path\":$(js "$f"),\"name\":$(js "$(basename "${f%.nb*}")"),\"size\":${sz:-0},\"stock\":$([ "$d" = /usr/bin/ai ] && echo true || echo false)},"
         done
     done
     reply 200 "{\"ok\":true,\"dirs\":[\"/usr/bin/ai\",$(js "$APPDIR/models")],\"models\":[${list%,}]}"

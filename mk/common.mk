@@ -58,7 +58,7 @@ CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
 # ---------- общие модули ----------
 # Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (npu, audio, zoom), пока живут в проекте платы V851SE и
+# (audio, zoom), пока живут в проекте платы V851SE и
 # переносятся сюда по одному; см. src/plat-pending/README.md.
 #
 # conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
@@ -67,7 +67,9 @@ CORE_MODS := vrec pipe record status util json mux ring store event conf
 # Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
 CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)
-CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),yolo)
+CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),npu coco)
+# Разбор выхода YOLO зовёт HAL платы. NPU_YOLO := 1 — в board.mk той, у которой сети YOLO.
+CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),$(if $(filter 1,$(NPU_YOLO)),yolo))
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
 CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)

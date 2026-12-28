@@ -111,12 +111,12 @@
 #   Настройки раздела (segment_mb, min_free_mb, full_policy, photo_interval, ...) — через POST video.
 #   GET  /cgi-bin/api/npu                 детекция людей на NPU (ROADMAP_SD 5.13, 5.29): "npu" — основной сенсор,
 #                                         "npu_gun" — gun (npu_gun=1); состояние, прогоны, рамки
-#   GET  /cgi-bin/api/npu/frame?src=main|gun   текущий кадр NPU сенсора: NV12 320x192 (92160 байт, octet-stream), рамки этого кадра —
+#   GET  /cgi-bin/api/npu/frame?src=main|gun   текущий кадр NPU сенсора: NV12 (octet-stream), рамки этого кадра —
 #                                         в заголовке X-Npu-Boxes ([[x0,y0,x1,y1,score,"класс"],...] в долях кадра),
 #                                         размер кадра — X-Npu-Size (WxH, картинка сенсора без полей letterbox).
 #                                         still=1 (main): кадр, снятый, когда голова простояла 0,5 с (к нему
 #                                         привязывают маски); голова едет и кадра нет за 3 с — 409.
-#   GET  /cgi-bin/api/npu/models          модели NPU (*.nb): /usr/bin/ai (сток) и custom/app/models на карте.
+#   GET  /cgi-bin/api/npu/models          модели NPU (*.nb, *.nbg): /usr/bin/ai (сток) и custom/app/models на карте.
 #                                         Выбор — POST video?npu_model=<path>, классы — npu_classes=person,car,...
 #                                         Включается в video: npu=1, npu_rate, npu_thr (%)
 #   GET  /cgi-bin/api/ptz                 поворот и наклон (ROADMAP_SD 5.14): состояние (homing, moving, idle, off,
