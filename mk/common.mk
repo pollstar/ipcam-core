@@ -96,6 +96,20 @@ $(BUILD)/core_%.o: $(CORE_SRC)/%.c | $(BUILD)
 $(BUILD)/core_%.o: $(CORE_SRC)/%.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
 
+# ---------- версия общего кода ----------
+# Коммит этого репозитория — в "core_version" файла /tmp/vrec.json; "-dirty" — собрано с незакоммиченными
+# правками. Без git или вне репозитория — "unknown": --show-prefix пуст только в корне репозитория, иначе
+# у копии ядра без .git версией стал бы коммит проекта платы.
+CORE_VERSION := $(shell cd '$(CORE)' && p=$$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$$p" ] && \
+                        git describe --always --dirty --tags 2>/dev/null || echo unknown)
+# make за версией не следит: файл переписывается, только когда она сменилась, и тянет за собой один status.o.
+$(BUILD)/core_version: FORCE | $(BUILD)
+	@echo '$(CORE_VERSION)' | cmp -s - $@ || echo '$(CORE_VERSION)' > $@
+$(BUILD)/core_status.o: $(BUILD)/core_version
+$(BUILD)/core_status.o: CPPFLAGS += -DCORE_VERSION='"$(CORE_VERSION)"'
+.PHONY: FORCE
+FORCE:
+
 $(BUILD) $(OUT):
 	mkdir -p $@
 
@@ -105,6 +119,7 @@ $(BUILD) $(OUT):
 .PHONY: core-info
 core-info:
 	@echo "плата:     $(BOARD_NAME)"
+	@echo "ядро:      $(CORE_VERSION)"
 	@echo "функции:   $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
 	@echo "общие:     $(CORE_MODS) $(CORE_CXX_MODS)"
 	@echo "платформа: $(notdir $(HAL_SRC:.c=)) $(notdir $(PLAT_SRC:.c=))"

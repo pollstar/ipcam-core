@@ -62,6 +62,7 @@ void status_write(const char *state)
     json_obj(&j, NULL);
     json_int(&j, "pid", getpid());
     json_str_kv(&j, "state", vst.state);
+    json_str_kv(&j, "core_version", CORE_VERSION);      /* коммит ipcam-core, из mk/common.mk */
     json_num(&j, "started", vst.started, 2);
     json_num(&j, "updated", now_sec(), 2);
     json_pipe_stats(&j, &pipes[0]);

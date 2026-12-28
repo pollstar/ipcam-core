@@ -48,5 +48,6 @@ $(BUILD)/vrec: $(ALL_OBJ)
 all: $(BUILD)/vrec
 	$(BUILD)/vrec $(BUILD)/vrec.json > $(BUILD)/config.json 2> $(BUILD)/run.log \
 	    || { echo "$(SET): vrec не принял настройки" >&2; cat $(BUILD)/run.log >&2; exit 1; }
+	grep -qF '"core_version":"$(CORE_VERSION)"' $(BUILD)/vrec.json || { echo "$(SET): нет core_version в статусе" >&2; exit 1; }
 	python3 -I $(CORE)/tests/json_check.py $(BUILD)/config.json $(BUILD)/vrec.json
 	echo "ok  $(SET): $(or $(strip $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))),без функций)"
