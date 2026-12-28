@@ -1,0 +1,11 @@
+# Набор функций ST426-8M (openipc_st426_8m/custom/app/board.mk). Сверить с настоящим: make check BOARD=<путь>.
+BOARD_NAME   := check-st426
+FEAT_PTZ     := 1
+FEAT_NPU     := 1
+FEAT_SPEAKER := 1
+FEAT_LIGHT   := 1
+FEAT_WIFI    := 1
+FEAT_PHOTO   := 1
+FEAT_OSD     := 1
+FEAT_RTSP    := 1
+FEAT_WEBRTC  := 1

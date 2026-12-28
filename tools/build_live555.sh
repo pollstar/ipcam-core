@@ -4,7 +4,7 @@
 #
 #   CROSS=<префикс> DL=<каталог архивов> DEST=<куда положить> OPT=<флаги> tools/build_live555.sh
 #
-# Переменные (все обязательны, кроме BUILD):
+# Переменные (все обязательны, кроме BUILD и CXXWARN):
 #   CROSS   префикс тулчейна со знаком "-" на конце
 #   DL      каталог с архивом исходников (вне git, см. ниже)
 #   DEST    куда положить lib/*.a, include/<модуль>/*.hh и cppflags
@@ -16,6 +16,8 @@
 #   OPT     флаги компилятора. Умолчания нет намеренно: библиотека линкуется в vrec, и её float ABI
 #           обязан совпасть с ним, а у плат он разный
 #   BUILD   рабочий каталог (по умолчанию $DEST/src), пересоздаётся
+#   CXXWARN предупреждения C++ (по умолчанию -Wall -Werror=format, см. патч 0002). Меняет только make check:
+#           на 64-битном ПК %u под sizeof — ошибка формата, на платах — нет
 #
 # Запускать там, где тулчейн платы уже в PATH: своего Docker здесь нет, контейнер поднимает обёртка
 # проекта платы (как у build_jsonfilter.sh).
@@ -55,6 +57,7 @@ MODS="UsageEnvironment BasicUsageEnvironment groupsock liveMedia"
 [ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить библиотеки" >&2; exit 2; }
 [ -n "${OPT:-}" ]   || { echo "не задан OPT: флаги компилятора (float ABI — как у vrec)" >&2; exit 2; }
 SRC=${BUILD:-$DEST/src}
+CXXWARN=${CXXWARN:--Wall -Werror=format}
 
 command -v "${CROSS}g++" > /dev/null || { echo "нет ${CROSS}g++ в PATH" >&2; exit 1; }
 [ -f "$DL/$VER.tar.gz" ] || { echo "нет $DL/$VER.tar.gz: ссылка на загрузку — в шапке $0" >&2; exit 1; }
@@ -78,7 +81,7 @@ C_COMPILER =		${CROSS}gcc
 C_FLAGS =		\$(COMPILE_OPTS)
 CPP =			cpp
 CPLUSPLUS_COMPILER =	${CROSS}g++
-CPLUSPLUS_FLAGS =	\$(COMPILE_OPTS) -Wall -Werror=format -DBSD=1
+CPLUSPLUS_FLAGS =	\$(COMPILE_OPTS) $CXXWARN -DBSD=1
 OBJ =			o
 LINK =			${CROSS}g++ -o
 LINK_OPTS =		-L.
