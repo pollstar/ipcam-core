@@ -2,6 +2,7 @@
 BOARD_NAME   := check-st426
 FEAT_PTZ     := 1
 FEAT_NPU     := 1
+FEAT_MOTION  := 1
 FEAT_AUDIO   := 1
 FEAT_SPEAKER := 1
 FEAT_LIGHT   := 1
