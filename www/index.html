@@ -621,7 +621,7 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
         <p class="note" id="zc-main-note" hidden style="color:var(--warn)"></p>
         <div class="zlist" id="zc-main-list"></div>
       </div>
-      <div class="card" id="zc-gun">
+      <div class="card" id="zc-gun" hidden>
         <h2 data-help="Gun не поворачивается: его зоны действуют всегда. Фон — кадр NPU gun. Рисование — как у основного сенсора.">Зоны — gun <span class="pill" id="zc-gun-pill">—</span></h2>
         <div class="zview"><canvas id="zc-gun-canvas" width="640" height="360"></canvas><span id="zc-gun-hint">загрузка кадра…</span></div>
         <div class="row">
@@ -1989,6 +1989,7 @@ function zInside(pts, x, y) {
 }
 async function zLoad() {
   if (Z.loaded && zDirty() && !confirm('Зоны не сохранены. Отменить изменения?')) return;
+  if (!(S && S.video)) await loadStatus();      // вкладка открыта сразу: без состояния не знаем ни про gun, ни про PTZ
   let j;
   try { j = await call('zones'); } catch (e) { $('z-note').textContent = 'Ошибка: ' + e.message; return; }
   const c = j.conf || {};
@@ -2003,15 +2004,26 @@ async function zLoad() {
   $('z-stock').hidden = !j.stock;
   $('z-hold').value = Z.set.hold; $('z-cooldown').value = Z.set.cooldown; $('z-frames').value = Z.set.min_frames;
   $('z-cells').value = Z.set.min_cells; $('z-photo').checked = !!Z.set.photo;
-  const vc = S && S.video && S.video.config;
-  Z.presets = [];
-  if (vc && vc.ptz) try { Z.presets = (await call('ptz')).presets || []; } catch (e) {}
-  $('zc-gun').hidden = !!(vc && !vc.gun);
+  Z.presets = []; Z.preOk = false;
+  await zPresets();
   zRecNote();
   zLists();
   zFrame('main');
-  if (!(vc && !vc.gun)) zFrame('gun');
+  $('zc-gun').hidden = true; zGun();
   zEvents();
+}
+async function zPresets() {         // true — список получен сейчас; пока vrec не поднялся, повторяется из zStates
+  const vc = S && S.video && S.video.config;
+  if (Z.preOk || Z.preBusy || !(vc && vc.ptz)) return false;
+  Z.preBusy = true;
+  try { Z.presets = (await call('ptz')).presets || []; Z.preOk = true; } catch (e) {}
+  Z.preBusy = false;
+  return Z.preOk;
+}
+function zGun() {                   // карточка gun — только когда он есть (или в файле остались его зоны); кадр — при появлении
+  const vc = S && S.video && S.video.config, show = !!(vc && vc.gun) || Z.zones.some(z => z.src === 'gun'), c = $('zc-gun');
+  if (c.hidden && show) zFrame('gun');
+  c.hidden = !show;
 }
 function zRecNote() {
   const vc = S && S.video && S.video.config;
@@ -2114,6 +2126,8 @@ function zLists() {
 function zStates() {                // строки состояния зон и плашки карточек — по Z.state
   const st = Z.state, dirty = zDirty(), vc = S && S.video && S.video.config;
   zRecNote();
+  zGun();
+  if (Z.loaded && !Z.preOk) zPresets().then(ok => { if (ok) zLists(); });
   for (const src of ['main', 'gun']) {
     const s = st && st[src], act = !dirty && st && (st.zones || []).some(z => z.src === src && z.active), p = $(`zc-${src}-pill`);
     p.className = 'pill' + (!s ? '' : act ? ' bad' : s.mute > 0 ? ' warn' : ' ok');
