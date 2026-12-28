@@ -2276,12 +2276,14 @@ async function zEvents() {
   $('z-ev-pill').className = 'pill' + (act ? ' bad' : ev.length ? ' ok' : '');
   $('z-ev-pill').textContent = act ? 'идёт ' + act : ev.length ? String(ev.length) : 'нет';
   const t = s => new Date(s * 1000).toLocaleString('ru', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  // файл событий пишется при начале и конце: пока событие идёт, dur в нём старый — считать по часам камеры
+  const dur = e => Math.round(Math.max(e.dur, Z.state ? Z.state.t - e.time : 0));
   $('z-events').innerHTML = ev.length ? ev.map(e => {
     const n = e.photo ? e.photo.replace(/^.*?\/(photo\/)/, '$1') : '';
     return `<div class="zev${e.active ? ' on' : ''}">
       ${n ? `<a class="th" href="${recUrl(n)}" target="_blank"><img loading="lazy" src="${thumbUrl(n)}" onerror="this.src='${recUrl(n)}'" alt=""></a>` : '<span class="th">без фото</span>'}
       <div><b>${esc(e.zone + ' ' + e.name)}</b> <span class="m">${e.src === 'gun' ? 'gun' : 'основной'}</span><br>
-      <span class="m">${t(e.time)} · ${e.active ? 'идёт ' + Math.round(e.dur) + ' с' : e.dur.toFixed(1) + ' с'} · пик ${e.peak} яч.${e.person ? ' · человек' : ''}</span></div></div>`;
+      <span class="m">${t(e.time)} · ${e.active ? 'идёт ' + dur(e) + ' с' : e.dur.toFixed(1) + ' с'} · пик ${e.peak} яч.${e.person ? ' · человек' : ''}</span></div></div>`;
   }).join('') : '<span class="note">Событий нет с запуска vrec.</span>';
 }
 function zLive() {
