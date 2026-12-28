@@ -1,0 +1,48 @@
+/*
+ * zones_test.c — zones.c на ПК: попадает ли человек в зону по рамке NPU. Запуск — make check-zones.
+ *
+ * Главный случай — рамка обрезана нижним краем кадра (нижняя сторона ровно 1.0), а зона нарисована до самого низа.
+ */
+#include "../src/core/zones.c"
+
+int ptz_moving(void) { return 0; }
+int ptz_pos(int *pan, int *tilt) { *pan = *tilt = 0; return 0; }
+void vrec_zone_photo(int src) { (void)src; }
+void vrec_zone_seen(int src) { (void)src; }
+
+static int fails, checks;
+
+/* Прямоугольная зона x0..x1, y0..y1; рамка r — в зоне ли человек. */
+static void box(const char *what, float x0, float y0, float x1, float y1, float a, float b, float c, float d, int want)
+{
+    const float r[1][4] = { { a, b, c, d } }, x[4] = { x0, x1, x1, x0 }, y[4] = { y0, y0, y1, y1 };
+    struct zone *z = &zs.z[0];
+
+    memset(z, 0, sizeof(*z));
+    z->on = z->valid = 1;
+    z->mode = Z_PERSON;
+    z->sens = 3;
+    z->ev = -1;
+    z->np = 4;
+    memcpy(z->ex, x, sizeof(x));
+    memcpy(z->ey, y, sizeof(y));
+    zs.nz = zs.on = 1;
+    zones_boxes(0, r, 1);
+    checks++;
+    if ((z->person_t > 0) != want) {
+        fails++;
+        printf("FAIL %s: %s, ждали обратного\n", what, want ? "не в зоне" : "в зоне");
+    }
+}
+
+int main(void)
+{
+    box("обрезан низом, зона до низа", 0, 0, .5, 1, 0, 0, .39, 1, 1);
+    box("обрезан низом, зона до 98 %", 0, 0, .5, .98, 0, 0, .39, 1, 1);
+    box("обрезан низом, стоит в другой половине", .5, 0, 1, 1, 0, 0, .39, 1, 0);
+    box("обрезан низом, зона только вверху", 0, 0, 1, .5, .2, 0, .6, 1, 0);
+    box("ноги видны, в зоне", .2, .5, .8, .9, .4, .2, .6, .8, 1);
+    box("ноги видны, ниже зоны", .2, .1, .8, .7, .4, .2, .6, .8, 0);
+    printf("%s  zones: проверок %d, сбоев %d\n", fails ? "FAIL" : "ok", checks, fails);
+    return fails != 0;
+}

@@ -28,8 +28,8 @@ MAKEFLAGS += --no-print-directory
 FEATS := PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT PHOTO OSD
 SETS  := none st426 v851se $(FEATS:%=only_%) $(FEATS:%=no_%) $(if $(BOARD),board)
 
-.PHONY: check check-audio check-ptz clean scripts $(SETS:%=check-%)
-check: $(SETS:%=check-%) scripts check-audio check-ptz
+.PHONY: check check-audio check-ptz check-zones clean scripts $(SETS:%=check-%)
+check: $(SETS:%=check-%) scripts check-audio check-ptz check-zones
 	@echo "make check: наборов $(words $(SETS)), всё в порядке$(if $(filter 0,$(NET)), (БЕЗ rtsp и webrtc: NET=0))"
 
 SUB = @+$(MAKE) -f $(ROOT)/tests/check.mk CORE=$(ROOT) O=$(O) SET=$(@:check-%=%)
@@ -83,6 +83,14 @@ check-ptz:
 	@gcc -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc/core \
 	    -DFEAT_PTZ=1 tests/ptz_test.c src/core/util.c src/core/json.c -lpthread -lm -o $(O)/ptz/ptz_test
 	@cd $(O)/ptz && ./ptz_test 2> ptz.log || { tail -20 $(O)/ptz/ptz.log >&2; exit 1; }
+
+# zones.c: попадание человека в зону по рамке NPU.
+check-zones:
+	@mkdir -p $(O)/zones
+	@gcc -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -Iinclude -Isrc/core \
+	    -DFEAT_PTZ=1 -DFEAT_NPU=1 -DFEAT_MOTION=1 -DFEAT_PHOTO=1 tests/zones_test.c src/core/util.c src/core/json.c \
+	    -lpthread -lm -o $(O)/zones/zones_test
+	@$(O)/zones/zones_test
 
 # Скрипты камеры исполняет busybox ash, на ПК ближайший к нему — sh (dash).
 SCRIPTS := $(wildcard $(addprefix $(ROOT)/,api.d/*.sh lib/*.sh runtime/*.sh runtime/app/*.sh tools/*.sh www/cgi-bin/api))
