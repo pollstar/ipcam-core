@@ -876,5 +876,8 @@ window.DICT = {
   "Application (/tmp/app.log)": "Приложение (/tmp/app.log)",
   "System (/var/log/messages)": "Система (/var/log/messages)",
   "auto-refresh": "автообновление",
-  "copy to card": "копия на карту"
+  "copy to card": "копия на карту",
+  "read-only, nothing is recorded": "только чтение, запись не идёт",
+  "The memory card is read-only: recordings and photos are not being saved.": "Карта памяти доступна только для чтения: записи и фото не сохраняются.",
+  "Usually this is a file system error. Turn the camera off, take the card out and check it on a computer (fsck.vfat on Linux, \"Error checking\" in the drive properties on Windows). If it happens again, replace the card.": "Обычно это ошибка файловой системы. Выключите камеру, выньте карту и проверьте её на компьютере (fsck.vfat в Linux, «Проверка на наличие ошибок» в свойствах диска в Windows). Если повторится — замените карту."
 };

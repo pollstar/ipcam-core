@@ -322,6 +322,10 @@ pre.log .e { color: #f87171; } pre.log .w { color: #fbbf24; }
 </header>
 
 <main>
+  <div class="card" id="cardwarn" role="alert" hidden style="margin-bottom:14px; border-color:var(--bad)">
+    <b style="color:var(--bad)">The memory card is read-only: recordings and photos are not being saved.</b>
+    <p class="note" data-keep>Usually this is a file system error. Turn the camera off, take the card out and check it on a computer (fsck.vfat on Linux, "Error checking" in the drive properties on Windows). If it happens again, replace the card.</p>
+  </div>
   <!-- ===== Overview ===== -->
   <section id="overview">
     <div class="grid">
@@ -1177,6 +1181,7 @@ async function loadStatus() {
   sensorShow('v', v, c, '');
 
   const g = v && v.gun, gs = g ? STATE[g.state] || ['', g.state] : null;
+  $('cardwarn').hidden = !(v && v.storage && v.storage.state === 'readonly');
   $('guncard').hidden = !g;
   $('lvcard').hidden = !(c && +c.webrtc_port);
   if (g) {
@@ -2728,7 +2733,7 @@ async function zoom(q) {
 
 /* ---------- recordings ---------- */
 const POLICY = { oldest: T('delete the oldest'), all: T('erase all recordings'), stop: T('stop recording'), photo: T('stop video, keep taking photos') };
-const STORE = { ok: ['ok', T('OK')], video_full: ['warn', T('threshold: video stopped')], cleaning: ['warn', T('freeing space')], full: ['bad', T('full, recording stopped')],
+const STORE = { ok: ['ok', T('OK')], video_full: ['warn', T('threshold: video stopped')], cleaning: ['warn', T('freeing space')], full: ['bad', T('full, recording stopped')], readonly: ['bad', T('read-only, nothing is recorded')],
                 scanning: ['warn', T('counting')], off: ['', T('off##m')] };
 const fileUrl = n => API + 'file?name=' + encodeURIComponent(n);
 const relName = f => f ? f.replace(/^.*\/(video|photo)\//, '$1/') : '';

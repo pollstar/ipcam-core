@@ -79,6 +79,7 @@ static struct {
     int undated_v;                      /* recordings without time (names before SANE_YEAR, taken before the clock was set) */
     unsigned long undated_p;
 } ss;
+static int rdonly;                      /* the partition is mounted read-only (a file system error); store thread */
 static volatile int full, vfull;       /* full — write nothing, vfull — do not write video */
 #define PHOTO_FLOOR (64 * MB)           /* full_policy=photo: photos are written while at least this much is free */
 #define STORE_CMD "/tmp/vrec.store"     /* HTTP API: key=value — on-the-fly settings, rescan=1 — rescan from the SD card */
@@ -848,6 +849,7 @@ static int space(uint64_t *total, uint64_t *freeb)
         return -1;
     *total = (uint64_t)v.f_blocks * v.f_frsize;
     *freeb = (uint64_t)v.f_bavail * v.f_frsize;
+    rdonly = access(sc.base, W_OK) && errno == EROFS;  /* f_flag of statvfs stays without ST_RDONLY on ST426 */
     return 0;
 }
 
@@ -870,6 +872,7 @@ static const char *policy_name(int p)
 static void check(int was_enospc)
 {
     static double nothing_left_t;
+    static int was_rdonly;
     uint64_t total, freeb, need, lim = (uint64_t)sc.max_rec_mb * MB, res = sc.reserve;
     uint64_t lres = res < lim / 2 ? res : lim / 2;  /* margin under the quota: no more than half of the limit */
     struct cand c;
@@ -882,6 +885,24 @@ static void check(int was_enospc)
     need = (uint64_t)sc.min_free_mb * MB;
     if (total / 100 * sc.min_free_pct > need)
         need = total / 100 * sc.min_free_pct;
+
+    if (rdonly != was_rdonly) {
+        was_rdonly = rdonly;
+        if (rdonly)
+            msg("store: %s is mounted read-only (file system error?), nothing can be recorded; check the card", sc.base);
+        else
+            msg("store: %s is writable again", sc.base);
+    }
+    if (rdonly) {                                   /* nothing can be deleted either: only report it */
+        pthread_mutex_lock(&mtx);
+        ss.total = total;
+        ss.freeb = freeb;
+        ss.need = need;
+        used_count();
+        snprintf(ss.state, sizeof(ss.state), "readonly");
+        pthread_mutex_unlock(&mtx);
+        return;
+    }
 
     if (sc.keep_days && time(NULL) > 1700000000) {  /* the clock is set */
         time_t t = time(NULL) - (time_t)sc.keep_days * 86400;
