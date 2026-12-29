@@ -31,18 +31,18 @@ static void box(const char *what, float x0, float y0, float x1, float y1, float 
     checks++;
     if ((z->person_t > 0) != want) {
         fails++;
-        printf("FAIL %s: %s, ждали обратного\n", what, want ? "не в зоне" : "в зоне");
+        printf("FAIL %s: %s, expected the opposite\n", what, want ? "not in the zone" : "in the zone");
     }
 }
 
 int main(void)
 {
-    box("обрезан низом, зона до низа", 0, 0, .5, 1, 0, 0, .39, 1, 1);
-    box("обрезан низом, зона до 98 %", 0, 0, .5, .98, 0, 0, .39, 1, 1);
-    box("обрезан низом, стоит в другой половине", .5, 0, 1, 1, 0, 0, .39, 1, 0);
-    box("обрезан низом, зона только вверху", 0, 0, 1, .5, .2, 0, .6, 1, 0);
-    box("ноги видны, в зоне", .2, .5, .8, .9, .4, .2, .6, .8, 1);
-    box("ноги видны, ниже зоны", .2, .1, .8, .7, .4, .2, .6, .8, 0);
-    printf("%s  zones: проверок %d, сбоев %d\n", fails ? "FAIL" : "ok", checks, fails);
+    box("cut by the bottom, zone down to the bottom", 0, 0, .5, 1, 0, 0, .39, 1, 1);
+    box("cut by the bottom, zone down to 98 %", 0, 0, .5, .98, 0, 0, .39, 1, 1);
+    box("cut by the bottom, stands in the other half", .5, 0, 1, 1, 0, 0, .39, 1, 0);
+    box("cut by the bottom, zone only at the top", 0, 0, 1, .5, .2, 0, .6, 1, 0);
+    box("feet visible, in the zone", .2, .5, .8, .9, .4, .2, .6, .8, 1);
+    box("feet visible, below the zone", .2, .1, .8, .7, .4, .2, .6, .8, 0);
+    printf("%s  zones: checks %d, failures %d\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;
 }

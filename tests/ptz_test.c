@@ -85,7 +85,7 @@ static void same_pan(const char *what, int want)
     checks++;
     if (!ptz_pos(&p, &t) || p != want) {
         fails++;
-        printf("FAIL %s: pan %d, ждали %d\n", what, p, want);
+        printf("FAIL %s: pan %d, expected %d\n", what, p, want);
     }
 }
 static void same(const char *what, int want)
@@ -95,7 +95,7 @@ static void same(const char *what, int want)
     checks++;
     if (!ok || t != m[TILT].head + m[TILT].play || p != m[PAN].head + m[PAN].play || (want >= 0 && t != want)) {
         fails++;
-        printf("FAIL %s: ok %d, pan %d (голова %d + %d), tilt %d (голова %d + %d), ждали %d\n", what, ok, p, m[PAN].head,
+        printf("FAIL %s: ok %d, pan %d (head %d + %d), tilt %d (head %d + %d), expected %d\n", what, ok, p, m[PAN].head,
                m[PAN].play, t, m[TILT].head, m[TILT].play, want);
     }
 }
@@ -115,22 +115,22 @@ static void suite(int pan_play, int play)
     needs_home = 1;
     ptz_start(&c);
     settle();
-    same("после хоминга", 700);
+    same("after homing", 700);
     needs_home = 0;
-    cmd("goto 1000 800"); settle(); same("снизу", 800);
-    cmd("goto 1000 600"); settle(); same("вниз", 600);
-    cmd("goto 1000 800"); settle(); same("снова вверх", 800);
+    cmd("goto 1000 800"); settle(); same("from below", 800);
+    cmd("goto 1000 600"); settle(); same("down", 600);
+    cmd("goto 1000 800"); settle(); same("up again", 800);
     cmd("goto 1000 1000"); settle();
-    cmd("goto 1000 800"); settle(); same("та же точка сверху", 800);
-    cmd("goto 1300 800"); settle(); same("вправо", 800); same_pan("вправо", 1300);
-    cmd("goto 1000 800"); settle(); same("влево", 800); same_pan("влево", 1000);
-    cmd("step -1 0"); settle(); same("шаг влево", 800); same_pan("шаг влево", 999);
-    cmd("step 1 0"); settle(); same("шаг вправо", 800); same_pan("шаг вправо", 1000);
-    cmd("step 0 -1"); settle(); same("шаг вниз", 799);
-    cmd("step 0 1"); settle(); same("шаг вверх", 800);
-    cmd("goto 0 0"); settle(); same("нижний предел", play + MARGIN);
-    same_pan("левый предел", pan_play + MARGIN);
-    cmd("goto 1000 5000"); settle(); same("верхний предел", 1100 - MARGIN);
+    cmd("goto 1000 800"); settle(); same("same point from above", 800);
+    cmd("goto 1300 800"); settle(); same("right", 800); same_pan("right", 1300);
+    cmd("goto 1000 800"); settle(); same("left", 800); same_pan("left", 1000);
+    cmd("step -1 0"); settle(); same("step left", 800); same_pan("step left", 999);
+    cmd("step 1 0"); settle(); same("step right", 800); same_pan("step right", 1000);
+    cmd("step 0 -1"); settle(); same("step down", 799);
+    cmd("step 0 1"); settle(); same("step up", 800);
+    cmd("goto 0 0"); settle(); same("lower limit", play + MARGIN);
+    same_pan("left limit", pan_play + MARGIN);
+    cmd("goto 1000 5000"); settle(); same("upper limit", 1100 - MARGIN);
     srand(1);
     for (int i = 0; i < 40; i++) {      /* stops at a random moment, including in the middle of the backlash */
         snprintf(s, sizeof(s), "goto %d %d", rand() % 2000, rand() % 1100);
@@ -149,17 +149,17 @@ static void suite(int pan_play, int play)
         memset(st.ax, 0, sizeof(st.ax));
         ptz_start(&c);
         settle();
-        same("перезапуск", 650);
+        same("restart", 650);
     }
-    cmd("goto 1000 700"); settle(); same("вверх после перезапуска", 700);
+    cmd("goto 1000 700"); settle(); same("up after restart", 700);
     checks++;
-    if (homings != h0) { fails++; printf("FAIL лишний хоминг\n"); }
+    if (homings != h0) { fails++; printf("FAIL extra homing\n"); }
     ptz_stop();
     c.tilt_backlash = play + 5;         /* backlash changed in the settings: the old file cannot be trusted */
     ptz_start(&c);
     settle();
     checks++;
-    if (homings == h0) { fails++; printf("FAIL люфт сменился, а хоминга нет\n"); }
+    if (homings == h0) { fails++; printf("FAIL backlash changed but there was no homing\n"); }
     ptz_stop();
     unlink(PTZ_POS);
     unlink(PTZ_JSON);
@@ -170,6 +170,6 @@ int main(void)
     suite(18, 36);
     suite(0, 36);
     suite(0, 0);
-    printf("%s  ptz: проверок %d, сбоев %d\n", fails ? "FAIL" : "ok", checks, fails);
+    printf("%s  ptz: checks %d, failures %d\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;
 }
