@@ -12,10 +12,12 @@
 #   SD_USER   пользователь SSH по умолчанию (по умолчанию admin)
 #   SD_MOUNT  точка монтирования карты, наличие проверяется перед заливкой
 #             (по умолчанию каталог верхнего уровня из SD_DEST)
+#   SD_KEEP   файлы через пробел, свои у каждой камеры (etc/net.conf ...): если такой на камере уже
+#             есть, он остаётся как был. Заменить — указать этот файл в команде явно
 #   SSH_OPTS  опции ssh
 #
 # Файлы указываются относительно корня custom/: start.sh etc/net.conf app/run.sh ...
-# Без списка файлов заливается всё.
+# Без списка файлов заливается всё, кроме уже имеющихся на камере файлов из SD_KEEP.
 # -r — после заливки перезапустить приложение (app/run.sh restart). Перед этим читается
 # ~/.profile: там TZ, выставленный при загрузке; без него ssh-команда запустит приложение
 # в UTC и имена файлов записей будут со сдвигом.
@@ -36,11 +38,18 @@ MOUNT=${SD_MOUNT:-$(dirname "$DEST")}
 
 restart=
 if [ "${1:-}" = -r ]; then restart=1; shift; fi
-[ $# -ge 1 ] || { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 1 ] || { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 host=$1; shift
 case "$host" in *@*) ;; *) host=$USER_DEF@$host ;; esac
 
 [ -n "${SD_SRC:-}" ] || { echo "не задан SD_SRC: каталоги-источники через пробел" >&2; exit 2; }
+
+# Из SD_KEEP убираются файлы, названные в команде явно: их заменить и просили.
+keep=
+for k in ${SD_KEEP:-}; do
+    for f in "$@"; do [ "${f#./}" = "$k" ] && continue 2; done
+    keep="$keep $k"
+done
 
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -101,6 +110,12 @@ rm -rf "$d"; mkdir -p "$d"; cd "$d"
 tar -xof -
 find . -type f | while read -r f; do
     f=${f#./}
+    case " '"$keep"' " in *" $f "*)
+        if [ -e "'"$DEST"'/$f" ]; then
+            echo "оставлен как был: $f (заменить — указать его в команде явно)"
+            continue
+        fi ;;
+    esac
     mkdir -p "'"$DEST"'/$(dirname "$f")"
     mv -f "$f" "'"$DEST"'/$f"
 done
