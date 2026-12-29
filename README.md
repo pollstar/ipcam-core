@@ -149,3 +149,10 @@ The range of hardware for which the boundary has already been drawn:
 That is why, for example, `hal_ptz` is "axes in steps" and not "pulses to the windings": both manual
 control of a chip and a kernel driver stayed on one side of the boundary. Homing, presets and tracking of "died
 while moving" are common, in `src/core/ptz.c`.
+
+## License
+
+[GPL-3.0-or-later](LICENSE): anyone may use, study and change the project. If you distribute it, changed or not, including
+as built firmware, you must do so under the same license and provide the source code.
+
+`www/mpegts.js` is a third-party library under [its own license](www/mpegts.js.LICENSE).
