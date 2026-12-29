@@ -1,4 +1,4 @@
-# ST426-8M feature set (openipc_st426_8m/custom/app/board.mk). Check against the real one: make check BOARD=<path>.
+# ST426-8M feature set (ipcam-fh8852/custom/app/board.mk). Check against the real one: make check BOARD=<path>.
 BOARD_NAME   := check-st426
 FEAT_PTZ     := 1
 FEAT_NPU     := 1

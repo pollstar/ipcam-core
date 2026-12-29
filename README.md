@@ -11,7 +11,7 @@ The repository is added to a camera project as a submodule and built by its Make
 What exactly gets built is decided by the **board configuration file** (`board.mk`), not by editing the common code.
 
 Where it comes from: split out of the `vrec` application and the environment of the `openipc_v851se` project
-(Allwinner V851SE) while porting to `openipc_st426_8m` (Fullhan FH8852V201).
+(Allwinner V851SE) while porting to `ipcam-fh8852` (Fullhan FH8852V201).
 
 ## How it is organized
 

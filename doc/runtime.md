@@ -5,7 +5,7 @@
 The common part of the environment: what is brought up on the camera around the application, and in what order.
 Like the code, it is divided by the rule "common code asks *is there such a feature*, not *which platform is this*".
 
-Split out of `openipc_v851se` (Allwinner V851SE) while porting to `openipc_st426_8m`
+Split out of `openipc_v851se` (Allwinner V851SE) while porting to `ipcam-fh8852`
 (Fullhan FH8852V201). On the V851SE all of this works; on the second board it is verified as its
 video pipeline gets ready, so not everything was moved out at once — see "Order of moving things out".
 
