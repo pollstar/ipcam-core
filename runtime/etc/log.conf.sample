@@ -1,18 +1,18 @@
-# etc/log.conf — копия логов на карту (svc/logsd.sh, shell, строки KEY=value).
-# Перечитывается каждый цикл, перезапуск не нужен. Файл необязателен: ниже значения по умолчанию.
+# etc/log.conf — copy of the logs on the SD card (svc/logsd.sh, shell, KEY=value lines).
+# Re-read on every cycle, no restart needed. The file is optional: the defaults are below.
 
-# 1 — писать /tmp/app.log и /var/log/messages на карту (<каталог записей>/log/bNNNNN/), 0 — только в RAM.
-# Меняется и через API: POST /cgi-bin/api/logsd?on=0|1, и в веб-интерфейсе (вкладка «Журналы»).
+# 1 — write /tmp/app.log and /var/log/messages to the SD card (<recordings directory>/log/bNNNNN/), 0 — RAM only.
+# Also changed via the API: POST /cgi-bin/api/logsd?on=0|1, and in the web interface ("Logs" tab).
 LOG_SD=1
 
-# Строк в одном файле на карте.
+# Lines in one file on the SD card.
 LOG_LINES=200
 
-# Раз в сколько секунд дописывать на карту (столько строк теряется при зависании или обрыве питания).
+# How often, in seconds, to append to the SD card (that many are lost on a hang or power failure).
 LOG_PERIOD=10
 
-# Предел каталога log на карте, МБ: больше — удаляются старые загрузки. 0 — без предела.
+# Limit of the log directory on the SD card, MB: above it old boots are deleted. 0 — no limit.
 LOG_KEEP_MB=200
 
-# Предел /tmp/app.log в RAM, КБ: больше — переносится в /tmp/app.log.1 и начинается заново.
+# Limit of /tmp/app.log in RAM, KB: above it, it is moved to /tmp/app.log.1 and started anew.
 LOG_RAM_KB=128

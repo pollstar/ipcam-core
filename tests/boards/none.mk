@@ -1,2 +1,2 @@
-# Крайний набор: у платы нет ничего, кроме видео и записи.
+# Extreme set: the board has nothing but video and recording.
 BOARD_NAME := check-none

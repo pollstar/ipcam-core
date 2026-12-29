@@ -1,4 +1,4 @@
-/* Имена классов COCO, см. coco.h. */
+/* COCO class names, see coco.h. */
 #include "coco.h"
 
 #include <stddef.h>

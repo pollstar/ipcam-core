@@ -1,189 +1,189 @@
 #!/tmp/bin/sh
-# HTTP/JSON API камеры (ROADMAP_SD 5.5). CGI для busybox httpd, который запускает start.sh.
+# HTTP/JSON API of the camera (ROADMAP_SD 5.5). CGI for busybox httpd, which is started by start.sh.
 #
-#   GET  /cgi-bin/api/status              система, карта, сеть, приложение и состояние vrec
-#   GET  /cgi-bin/api/video               настройки видео: saved — vrec.conf с умолчаниями, active — у запущенного vrec,
-#                                         sizes — допустимые размеры кадра ("1280x720", ...),
-#                                         fps — допустимые fps для каждого размера ({"1280x720":[5,10,15],...})
-#   POST /cgi-bin/api/video?fps=10&...    поменять vrec.conf и перезапустить vrec (apply=0 — только сохранить);
-#                                         mask, gun_mask — 400: маски только через POST osd
-#                                         Размер кадра — только из sizes: size=1280x720 (= width + height),
-#                                         gun_size=512x288; другая пара width/height — ошибка 400.
-#                                         fps / gun_fps — только из списка fps для размера
-#   POST /cgi-bin/api/restart|start|stop  приложение (custom/app/run.sh)
-#   POST /cgi-bin/api/reboot              перезагрузить камеру
-#   GET  /cgi-bin/api/log?lines=50&src=app|sys   хвост /tmp/app.log или /var/log/messages
-#   GET  /cgi-bin/api/zoom                зум у запущенного vrec (ZOOM.md): ступень, цель, сенсор A/B, кратность
-#   POST /cgi-bin/api/zoom?grade=1..10    новая ступень (или step=1 / step=-1 от текущей цели) без перезапуска
-#                                         vrec; сохраняется в vrec.conf. Зум включается в video: zoom=1..10
-#   GET  /cgi-bin/api/light               подсветка (ROADMAP_SD 5.37, 5.31): "active" — у запущенного vrec (mode, night,
+#   GET  /cgi-bin/api/status              system, SD card, network, application and vrec state
+#   GET  /cgi-bin/api/video               video settings: saved — vrec.conf with defaults, active — of the running vrec,
+#                                         sizes — allowed frame sizes ("1280x720", ...),
+#                                         fps — allowed fps for each size ({"1280x720":[5,10,15],...})
+#   POST /cgi-bin/api/video?fps=10&...    change vrec.conf and restart vrec (apply=0 — only save);
+#                                         mask, gun_mask — 400: masks only via POST osd
+#                                         Frame size — only from sizes: size=1280x720 (= width + height),
+#                                         gun_size=512x288; another width/height pair — error 400.
+#                                         fps / gun_fps — only from the fps list for the size
+#   POST /cgi-bin/api/restart|start|stop  application (custom/app/run.sh)
+#   POST /cgi-bin/api/reboot              reboot the camera
+#   GET  /cgi-bin/api/log?lines=50&src=app|sys   tail of /tmp/app.log or /var/log/messages
+#   GET  /cgi-bin/api/zoom                zoom of the running vrec (ZOOM.md): step, target, sensor A/B, magnification
+#   POST /cgi-bin/api/zoom?grade=1..10    new step (or step=1 / step=-1 from the current target) without restarting
+#                                         vrec; saved in vrec.conf. Zoom is enabled in video: zoom=1..10
+#   GET  /cgi-bin/api/light               illumination (ROADMAP_SD 5.37, 5.31): "active" — of the running vrec (mode, night,
 #                                         daynight, sensor, ambient, lamp_offset, white, bright, white_left, white_src,
-#                                         ir_hw, motion_zones, motion_count), "saved" — настройки в vrec.conf, "modes"
-#   POST /cgi-bin/api/light?mode=off|ir_mono|white|white_night|white_auto   режим, на ходу и в vrec.conf
-#   POST /cgi-bin/api/light?daynight=auto|day|night   день/ночь по датчику или принудительно (не сохраняется)
-#   POST /cgi-bin/api/light?white=0|1&sec=N  белый вручную (100 %, в режиме white — white_bright) на sec с (0 — до выключения, нет — white_sec) /
-#                                         погасить ручное и по движению; не сохраняется
+#                                         ir_hw, motion_zones, motion_count), "saved" — settings in vrec.conf, "modes"
+#   POST /cgi-bin/api/light?mode=off|ir_mono|white|white_night|white_auto   mode, on the fly and in vrec.conf
+#   POST /cgi-bin/api/light?daynight=auto|day|night   day/night by the sensor or forced (not saved)
+#   POST /cgi-bin/api/light?white=0|1&sec=N  white manually (100 %, in white mode — white_bright) for sec s (0 — until turned off, absent — white_sec) /
+#                                         turn off the manual and motion-triggered light; not saved
 #   POST /cgi-bin/api/light?white_bright=1..100&white_sec=1..3600&light_night=&light_day=&light_hold=1..600&motion_min=1..144
-#                                         настройки, на ходу и в vrec.conf
-#   GET  /cgi-bin/api/audio               звук с микрофона (ROADMAP_SD 5.20): "active" — у запущенного vrec (кодек,
-#                                         усиление, пакеты, уровень), "saved" — в vrec.conf, "level" — /tmp/vrec.level
-#   GET  /cgi-bin/api/audio/level         только уровень: {"t","rms","peak","clipped","mic_gain"} (dBFS) или null
+#                                         settings, on the fly and in vrec.conf
+#   GET  /cgi-bin/api/audio               microphone audio (ROADMAP_SD 5.20): "active" — of the running vrec (codec,
+#                                         gain, packets, level), "saved" — in vrec.conf, "level" — /tmp/vrec.level
+#   GET  /cgi-bin/api/audio/level         level only: {"t","rms","peak","clipped","mic_gain"} (dBFS) or null
 #   POST /cgi-bin/api/audio?audio=off|aac|g711a&mic_gain=0..31&audio_record=0|1&audio_live=0|1
-#                                         кодек — перезапуск vrec (audio_rate по кодеку: aac 16000, g711a 8000),
-#                                         mic_gain (дБ), audio_record (звук в файлы, с нового файла, только aac),
-#                                         audio_live (RTSP и WebRTC) — на ходу через /tmp/vrec.audio; всё — в vrec.conf
+#                                         codec — vrec restart (audio_rate by codec: aac 16000, g711a 8000),
+#                                         mic_gain (dB), audio_record (audio into files, from a new file, aac only),
+#                                         audio_live (RTSP and WebRTC) — on the fly via /tmp/vrec.audio; all — in vrec.conf
 #   POST /cgi-bin/api/audio?agc=0|1&agc_target=-40..-3&agc_max_gain=0..30&agc_speed=1..30&agc_noise_floor=-80..-20
-#                                         АРУ (своя, в vrec): вкл, целевой уровень dBFS, предел дБ, подъём дБ/с, порог
-#                                         шума dBFS — на ходу; диапазоны проверяет vrec (vrec.conf -T)
-#   GET  /cgi-bin/api/osd                 OSD на картинке (ROADMAP_SD 5.28): "saved" — vrec.conf, "active" — у запущенного
-#                                         vrec (vrec.json, обновляется раз в 10 с), "items" — допустимые элементы
+#                                         AGC (own, in vrec): on, target level dBFS, limit dB, rise dB/s, noise
+#                                         threshold dBFS — on the fly; ranges are checked by vrec (vrec.conf -T)
+#   GET  /cgi-bin/api/osd                 OSD on the picture (ROADMAP_SD 5.28): "saved" — vrec.conf, "active" — of the running
+#                                         vrec (vrec.json, updated every 10 s), "items" — allowed elements
 #   POST /cgi-bin/api/osd?osd=0|1&osd_items=time,text,res,fps,kbps,rec,file,boxes&osd_text=&osd_time_fmt=&osd_pos=tl|tr|bl|br
-#                                         меняется только переданное; без перезапуска vrec (через /tmp/vrec.osd),
-#                                         сохраняется в vrec.conf. osd_text, osd_time_fmt — UTF-8: латиница, кириллица, цифры, знаки, № и °, без " \ { };
-#                                         пустой osd_text — без своего текста, пустой osd_time_fmt — по умолчанию
-#                                         у gun свои значения: те же ключи с gun_ (gun_osd, gun_osd_items, gun_osd_text,
+#                                         only what is passed changes; no vrec restart (via /tmp/vrec.osd),
+#                                         saved in vrec.conf. osd_text, osd_time_fmt — UTF-8: Latin, Cyrillic, digits, signs, № and °, without " \ { };
+#                                         empty osd_text — no custom text, empty osd_time_fmt — the default
+#                                         gun has its own values: the same keys with gun_ (gun_osd, gun_osd_items, gun_osd_text,
 #                                         gun_osd_time_fmt, gun_osd_pos)
-#   POST /cgi-bin/api/osd?mask=x0,y0,x1,y1;...&gun_mask=   маски приватности (до 4, % кадра без зума), чёрные; на ходу;
-#                                         не зависят от osd=0; пусто — без масок. Фигура main с хвостом @pan,tilt
-#                                         (шаги PTZ, при которых нарисована) едет за сценой при повороте; новой фигуре
-#                                         без @ API ставит нынешнее положение головы, неизвестно (едет, хоминг, lost,
-#                                         vrec не запущен) — 409. Многоугольник — p:x0,y0,...; с @ координаты −100..200
-#   GET  /cgi-bin/api/logsd               копия логов на карту (custom/logsd.sh): вкл/выкл, каталог, строк в файле
-#   POST /cgi-bin/api/logsd?on=0|1        включить/выключить; сохраняется в custom/etc/log.conf (LOG_SD)
-#   GET  /cgi-bin/api/time                часы (ROADMAP_SD 4.4, custom/timesync.sh): режим, время, источник
-#                                         (ntp, http — Date роутера, manual, rtc), сколько секунд назад
-#   POST /cgi-bin/api/time?mode=auto|manual   auto — NTP, без интернета Date роутера; manual — вручную.
-#                                         Сохраняется в custom/etc/net.conf (TIME_MODE)
-#   POST /cgi-bin/api/time?epoch=<unix>   выставить часы (только в manual)
-#   GET  /cgi-bin/api/eth                 проводная сеть (custom/eth.sh): status — линк, скорость, адрес, шлюз, DNS, DHCP,
-#                                         итог последнего применения; config — поля net.conf; via — интерфейс запроса
+#   POST /cgi-bin/api/osd?mask=x0,y0,x1,y1;...&gun_mask=   privacy masks (up to 4, % of the frame without zoom), black; on the fly;
+#                                         independent of osd=0; empty — no masks. A main shape with the @pan,tilt tail
+#                                         (PTZ steps at which it was drawn) moves with the scene when the head turns; to a new shape
+#                                         without @ the API assigns the current head position, unknown (moving, homing, lost,
+#                                         vrec not running) — 409. Polygon — p:x0,y0,...; with @ coordinates −100..200
+#   GET  /cgi-bin/api/logsd               copy of logs to the SD card (custom/logsd.sh): on/off, directory, lines per file
+#   POST /cgi-bin/api/logsd?on=0|1        enable/disable; saved in custom/etc/log.conf (LOG_SD)
+#   GET  /cgi-bin/api/time                clock (ROADMAP_SD 4.4, custom/timesync.sh): mode, time, source
+#                                         (ntp, http — router's Date, manual, rtc), how many seconds ago
+#   POST /cgi-bin/api/time?mode=auto|manual   auto — NTP, without internet the router's Date; manual — by hand.
+#                                         Saved in custom/etc/net.conf (TIME_MODE)
+#   POST /cgi-bin/api/time?epoch=<unix>   set the clock (manual mode only)
+#   GET  /cgi-bin/api/eth                 wired network (custom/eth.sh): status — link, speed, address, gateway, DNS, DHCP,
+#                                         result of the last apply; config — net.conf fields; via — interface of the request
 #   POST /cgi-bin/api/eth?mode=dhcp|static&ip=&netmask=&gateway=&dns=&hostname=&mtu=&mac=
-#                                         меняется только переданное; проверки: подсеть шлюза, адрес не сетевой и не
-#                                         широковещательный, не занят (arping -D). Применяется в фоне, затем ждёт
-#                                         POST eth?confirm=1 90 с (его шлёт страница, которая снова видит камеру);
-#                                         нет — прежний net.conf и перезапуск (status.apply.state = rollback)
-#   GET  /cgi-bin/api/onvif               ONVIF (ROADMAP_SD 5.38, custom/onvif.sh): включён, работают ли httpd служб,
-#                                         WS-Discovery (wsd) и демон событий (events), порт, путь служб, пользователь,
-#                                         задан ли пароль (auth), включены ли события (events_on), профили, PTZ
-#   POST /cgi-bin/api/onvif?on=0|1&port=8899&user=admin&pass=&events=0|1   меняется только переданное; сохраняется
-#                                         в net.conf (ONVIF, ONVIF_PORT, ONVIF_USER, ONVIF_PASS, ONVIF_EVENTS), службы
-#                                         перезапускаются. events — движение и человек в зонах как события ONVIF.
-#                                         pass пуст — ONVIF без проверки пароля; пароль обратно не отдаётся
-#   GET  /cgi-bin/api/mqtt                MQTT (ROADMAP_SD 5.40, custom/mqtt.sh): включён (on), демон запущен (running),
-#                                         соединение с брокером живо (connected), адрес, порт, пользователь, задан ли
-#                                         пароль (auth), префикс тем (prefix; prefix_set — как задан), discovery для Home Assistant (ha), id устройства,
-#                                         число сущностей HA (entities), последняя ошибка (error)
-#   POST /cgi-bin/api/mqtt?on=0|1&host=&port=1883&user=&pass=&prefix=&ha=0|1   меняется только переданное; сохраняется
-#                                         в net.conf (MQTT, MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASS, MQTT_PREFIX,
-#                                         MQTT_HA), демон перезапускается. prefix пуст — имя камеры (HOSTNAME);
-#                                         пароль обратно не отдаётся. Темы и команды — в шапке custom/mqtt.sh
-#   GET  /cgi-bin/api/wifi                Wi-Fi (ROADMAP_SD 3.4, custom/wifi.sh): status — режим, подключение, сигнал,
-#                                         адрес, результат последнего применения; config — WIFI_* без паролей сетей
-#   GET  /cgi-bin/api/wifi/scan           найти сети (5–8 с): [{"ssid","signal","freq","security"}], сильные первыми;
-#                                         не-ASCII байты SSID — как \xNN (так отдаёт wpa_cli)
+#                                         only what is passed changes; checks: gateway subnet, address is neither network nor
+#                                         broadcast, not taken (arping -D). Applied in the background, then waits
+#                                         90 s for POST eth?confirm=1 (sent by the page that sees the camera again);
+#                                         none — previous net.conf and restart (status.apply.state = rollback)
+#   GET  /cgi-bin/api/onvif               ONVIF (ROADMAP_SD 5.38, custom/onvif.sh): enabled, whether the service httpd,
+#                                         WS-Discovery (wsd) and event daemon (events) are running, port, service path, user,
+#                                         whether a password is set (auth), whether events are on (events_on), profiles, PTZ
+#   POST /cgi-bin/api/onvif?on=0|1&port=8899&user=admin&pass=&events=0|1   only what is passed changes; saved
+#                                         in net.conf (ONVIF, ONVIF_PORT, ONVIF_USER, ONVIF_PASS, ONVIF_EVENTS), services
+#                                         are restarted. events — motion and person in zones as ONVIF events.
+#                                         pass empty — ONVIF without password check; the password is not returned
+#   GET  /cgi-bin/api/mqtt                MQTT (ROADMAP_SD 5.40, custom/mqtt.sh): enabled (on), daemon started (running),
+#                                         broker connection alive (connected), address, port, user, whether a password
+#                                         is set (auth), topic prefix (prefix; prefix_set — as configured), discovery for Home Assistant (ha), device id,
+#                                         number of HA entities (entities), last error (error)
+#   POST /cgi-bin/api/mqtt?on=0|1&host=&port=1883&user=&pass=&prefix=&ha=0|1   only what is passed changes; saved
+#                                         in net.conf (MQTT, MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASS, MQTT_PREFIX,
+#                                         MQTT_HA), the daemon is restarted. prefix empty — camera name (HOSTNAME);
+#                                         the password is not returned. Topics and commands — in the header of custom/mqtt.sh
+#   GET  /cgi-bin/api/wifi                Wi-Fi (ROADMAP_SD 3.4, custom/wifi.sh): status — mode, connection, signal,
+#                                         address, result of the last apply; config — WIFI_* without network passwords
+#   GET  /cgi-bin/api/wifi/scan           find networks (5–8 s): [{"ssid","signal","freq","security"}], strong ones first;
+#                                         non-ASCII SSID bytes — as \xNN (that is how wpa_cli gives them)
 #   POST /cgi-bin/api/wifi?mode=off|sta|ap&backup=0|1&wait=30&ssid1=&psk1=&ssid2=&psk2=&ssid3=&psk3=
 #                       &ipmode=dhcp|static&ip=&netmask=&gateway=&dns=&ap_ssid=&ap_pass=&ap_channel=1..13&ap_ip=
-#                                         меняется только переданное. pskN — 64 hex (PSK) или пароль 8..63, пусто —
-#                                         открытая сеть. Сохраняется в net.conf, применяется в фоне; не подключилось
-#                                         за 45 с — прежний net.conf и перезапуск (status.apply.state = rollback)
-#   GET  /cgi-bin/api/storage             раздел записей (ROADMAP_SD 5.8): место, порог, объём записей, удалено
+#                                         only what is passed changes. pskN — 64 hex (PSK) or a password of 8..63, empty —
+#                                         open network. Saved in net.conf, applied in the background; not connected
+#                                         within 45 s — previous net.conf and restart (status.apply.state = rollback)
+#   GET  /cgi-bin/api/storage             recordings partition (ROADMAP_SD 5.8): space, threshold, size of recordings, deleted
 #   POST /cgi-bin/api/storage?min_free_mb=&min_free_pct=&max_rec_mb=&keep_days=&full_policy=oldest|all|stop|photo
-#                                         в vrec.conf и в работающий vrec без перезапуска (5.33)
-#   POST /cgi-bin/api/files/delete?what=all|video|photo&from=&to=|undated=1|all=1[&dry=1]   удалить записи (5.33)
-#   POST /cgi-bin/api/files/delete?name=video/<день>/<файл>|photo/<день>/<файл>   удалить одну запись с миниатюрой
-#   POST /cgi-bin/api/photo?src=main|gun|all   снимок JPEG сейчас (по умолчанию main), ответ — имена файлов
-#   GET  /cgi-bin/api/photo               счётчик снимков, последний, последняя ошибка
-#   GET  /cgi-bin/api/snap?src=main|gun&width=   свежий кадр одним запросом (5.39): ответ — image/jpeg, на карту
-#                                         ничего не пишется, record=1 не нужен. width — ширина (от 160, кратно 16;
-#                                         высота по пропорциям), без неё — размер потока. Кадр кодируется не чаще
-#                                         раза в секунду на сенсор: более частый запрос получает прошлый кадр.
-#   GET  /cgi-bin/api/mjpeg?src=main|gun&fps=1..5&width=   поток MJPEG (multipart/x-mixed-replace), пока клиент
-#                                         не закроет соединение; по умолчанию fps=2. Нагрузка — см. ROADMAP_SD 5.39.
-#   Те же snap и mjpeg отдаёт второй httpd (ONVIF, custom/onvif.sh): http://<ip>:<ONVIF_PORT>/cgi-bin/snap и
-#   /cgi-bin/mjpeg — с логином и паролем ONVIF (Basic), а не admin; адрес снимка клиенты ONVIF берут сами.
-#   GET  /cgi-bin/api/files?dir=video|photo&limit=50&offset=0&from=&to=   свои записи, новые первыми: name, size,
-#                                         thumb; offset — пропустить столько самых новых, total — всего (страницы);
-#                                         from, to — период ГГГГММДД[ччмм[сс]] включительно (day=ГГГГММДД — один день)
-#   GET  /cgi-bin/api/files/days          сколько видео и фото по дням: {"video":{"ГГГГММДД":N},"photo":{...}}
-#                                         (есть миниатюра — /rec/thumb/<name>, у видео с .jpg вместо .ts|.h264).
-#                                         Сами файлы — и статикой /rec/<name> (bind раздела в корень сайта, с Range)
-#   GET  /cgi-bin/api/file?name=video/<день>/<файл>.ts|.h264|photo/<день>/<файл>.jpg[&dl=1]   отдать файл
-#   Настройки раздела (segment_mb, min_free_mb, full_policy, photo_interval, ...) — через POST video.
-#   GET  /cgi-bin/api/npu                 детекция людей на NPU (ROADMAP_SD 5.13, 5.29): "npu" — основной сенсор,
-#                                         "npu_gun" — gun (npu_gun=1); состояние, прогоны, рамки
-#   GET  /cgi-bin/api/npu/frame?src=main|gun   текущий кадр NPU сенсора: NV12 (octet-stream), рамки этого кадра —
-#                                         в заголовке X-Npu-Boxes ([[x0,y0,x1,y1,score,"класс"],...] в долях кадра),
-#                                         размер кадра — X-Npu-Size (WxH, картинка сенсора без полей letterbox).
-#                                         still=1 (main): кадр, снятый, когда голова простояла 0,5 с (к нему
-#                                         привязывают маски); голова едет и кадра нет за 3 с — 409.
-#   GET  /cgi-bin/api/npu/models          модели NPU (*.nb, *.nbg): /usr/bin/ai (сток) и custom/app/models на карте.
-#                                         Выбор — POST video?npu_model=<path>, классы — npu_classes=person,car,...
-#                                         Включается в video: npu=1, npu_rate, npu_thr (%)
-#   GET  /cgi-bin/api/ptz                 поворот и наклон (ROADMAP_SD 5.14): состояние (homing, moving, idle, off,
-#                                         error), положение осей pan/tilt в шагах и градусах, цель, пределы
-#   POST /cgi-bin/api/ptz?pan=&tilt=      абсолютно, градусы от упора (pan — от упора против часовой, tilt — от нижнего);
-#                                         pan_steps=&tilt_steps= — то же в шагах; можно одну ось
-#   POST /cgi-bin/api/ptz?step=left|right|up|down[&deg=10]   шаг от цели (по умолчанию 10°), или dpan=&dtilt= в шагах
-#   POST /cgi-bin/api/ptz?move=left|right|up|down   ехать до края, пока не придёт stop=1
-#   POST /cgi-bin/api/ptz?stop=1                    остановить (хоминг — только сам vrec при старте после загрузки)
-#                                         Направления — по картинке основного сенсора: при rotate=1 (картинка
-#                                         повёрнута на 180°) left/right и up/down меняются местами; ptz_pan_reverse=1 —
-#                                         ещё раз меняет left/right. Ответ — состояние.
-#                                         Включается в video: ptz=1 (ход осей и скорость — ptz_* там же)
-#   Пресеты PTZ (слоты 1..8, custom/app/ptz.conf, переживают перезагрузку; GET ptz отдаёт их в "presets"):
-#   POST /cgi-bin/api/ptz?save=N[&name=]  запомнить текущее положение (и ступень зума) в слот N и снять миниатюру:
-#                                         кадр основного сенсора → custom/app/ptz/N.jpg (из архива фото снимок убирается)
-#   POST /cgi-bin/api/ptz?thumb=N         переснять миниатюру: доехать до слота N (и его зума), снять кадр
-#   GET  /cgi-bin/api/ptz/thumb?slot=N&v= миниатюра слота (JPEG); v — "thumb" из presets, для кэша браузера
-#   POST /cgi-bin/api/ptz?goto=N          перейти к слоту N (и его ступени зума)
-#   POST /cgi-bin/api/ptz?rename=N&name=  переименовать; ?del=N — удалить
-#   POST /cgi-bin/api/ptz?boot=N          после загрузки (хоминга) вставать в слот N; 0 — в середину
-#   WebRTC (ROADMAP_SD 5.16, vrec webrtc.c), по сути WHEP:
-#   POST /cgi-bin/api/webrtc?src=main|gun тело — SDP-оффер браузера (application/sdp); ответ 201, SDP-ответ
-#                                         (application/sdp), заголовок Location — адрес сессии для закрытия
-#   POST /cgi-bin/api/webrtc?close=<сессия>  (или DELETE на Location) — закрыть сессию; иначе vrec закроет её
-#                                         сам через 30 с без STUN от браузера. Включается в video: webrtc_port
-#   GET  /cgi-bin/api/speaker             динамик (ROADMAP_SD 5.21): "active" — у vrec (on, volume, max, что играет,
-#                                         счётчик, ошибка), "saved" — spk, spk_volume, spk_max в vrec.conf,
-#                                         "sounds" — свои (custom/sounds), "stock" — стоковые подсказки
-#   POST /cgi-bin/api/speaker?play=siren|chime|tone:<Гц>:<мс>|<имя>[&sec=N][&vol=0..100][&repeat=1..10]
-#                                         проиграть (прерывает текущее); sec — длительность сирены
-#   POST /cgi-bin/api/speaker?stop=1      остановить
+#                                         into vrec.conf and the running vrec without restart (5.33)
+#   POST /cgi-bin/api/files/delete?what=all|video|photo&from=&to=|undated=1|all=1[&dry=1]   delete recordings (5.33)
+#   POST /cgi-bin/api/files/delete?name=video/<day>/<file>|photo/<day>/<file>   delete one recording with its thumbnail
+#   POST /cgi-bin/api/photo?src=main|gun|all   JPEG snapshot now (default main), reply — file names
+#   GET  /cgi-bin/api/photo               snapshot counter, the last one, last error
+#   GET  /cgi-bin/api/snap?src=main|gun&width=   fresh frame in one request (5.39): reply — image/jpeg, nothing
+#                                         is written to the SD card, record=1 not needed. width — width (from 160, multiple of 16;
+#                                         height by aspect ratio), without it — the stream size. A frame is encoded no more often
+#                                         than once a second per sensor: a more frequent request gets the previous frame.
+#   GET  /cgi-bin/api/mjpeg?src=main|gun&fps=1..5&width=   MJPEG stream (multipart/x-mixed-replace) until the client
+#                                         closes the connection; default fps=2. Load — see ROADMAP_SD 5.39.
+#   The same snap and mjpeg are served by the second httpd (ONVIF, custom/onvif.sh): http://<ip>:<ONVIF_PORT>/cgi-bin/snap and
+#   /cgi-bin/mjpeg — with the ONVIF login and password (Basic), not admin; ONVIF clients take the snapshot address themselves.
+#   GET  /cgi-bin/api/files?dir=video|photo&limit=50&offset=0&from=&to=   own recordings, newest first: name, size,
+#                                         thumb; offset — skip that many newest, total — overall (pages);
+#                                         from, to — period YYYYMMDD[hhmm[ss]] inclusive (day=YYYYMMDD — one day)
+#   GET  /cgi-bin/api/files/days          how many videos and photos per day: {"video":{"YYYYMMDD":N},"photo":{...}}
+#                                         (there is a thumbnail — /rec/thumb/<name>, for video with .jpg instead of .ts|.h264).
+#                                         The files themselves are also static /rec/<name> (partition bind into the site root, with Range)
+#   GET  /cgi-bin/api/file?name=video/<day>/<file>.ts|.h264|photo/<day>/<file>.jpg[&dl=1]   serve a file
+#   Partition settings (segment_mb, min_free_mb, full_policy, photo_interval, ...) — via POST video.
+#   GET  /cgi-bin/api/npu                 people detection on the NPU (ROADMAP_SD 5.13, 5.29): "npu" — main sensor,
+#                                         "npu_gun" — gun (npu_gun=1); state, runs, boxes
+#   GET  /cgi-bin/api/npu/frame?src=main|gun   current NPU frame of the sensor: NV12 (octet-stream), boxes of this frame —
+#                                         in the X-Npu-Boxes header ([[x0,y0,x1,y1,score,"class"],...] in frame fractions),
+#                                         frame size — X-Npu-Size (WxH, sensor picture without letterbox margins).
+#                                         still=1 (main): a frame taken when the head had been still for 0.5 s (masks
+#                                         are bound to it); head is moving and there is no frame for 3 s — 409.
+#   GET  /cgi-bin/api/npu/models          NPU models (*.nb, *.nbg): /usr/bin/ai (stock) and custom/app/models on the SD card.
+#                                         Selection — POST video?npu_model=<path>, classes — npu_classes=person,car,...
+#                                         Enabled in video: npu=1, npu_rate, npu_thr (%)
+#   GET  /cgi-bin/api/ptz                 pan and tilt (ROADMAP_SD 5.14): state (homing, moving, idle, off,
+#                                         error), pan/tilt axis position in steps and degrees, target, limits
+#   POST /cgi-bin/api/ptz?pan=&tilt=      absolute, degrees from the end stop (pan — counterclockwise from the stop, tilt — from the bottom one);
+#                                         pan_steps=&tilt_steps= — the same in steps; one axis is allowed
+#   POST /cgi-bin/api/ptz?step=left|right|up|down[&deg=10]   step from the target (default 10°), or dpan=&dtilt= in steps
+#   POST /cgi-bin/api/ptz?move=left|right|up|down   move to the limit until stop=1 arrives
+#   POST /cgi-bin/api/ptz?stop=1                    stop (homing — only vrec itself at startup after boot)
+#                                         Directions follow the main sensor picture: with rotate=1 (picture
+#                                         turned 180°) left/right and up/down are swapped; ptz_pan_reverse=1 —
+#                                         swaps left/right once more. Reply — the state.
+#                                         Enabled in video: ptz=1 (axis travel and speed — ptz_* there too)
+#   PTZ presets (slots 1..8, custom/app/ptz.conf, survive reboot; GET ptz returns them in "presets"):
+#   POST /cgi-bin/api/ptz?save=N[&name=]  remember the current position (and zoom step) in slot N and take a thumbnail:
+#                                         main sensor frame → custom/app/ptz/N.jpg (the snapshot is removed from the photo archive)
+#   POST /cgi-bin/api/ptz?thumb=N         retake the thumbnail: move to slot N (and its zoom), take a frame
+#   GET  /cgi-bin/api/ptz/thumb?slot=N&v= slot thumbnail (JPEG); v — "thumb" from presets, for the browser cache
+#   POST /cgi-bin/api/ptz?goto=N          go to slot N (and its zoom step)
+#   POST /cgi-bin/api/ptz?rename=N&name=  rename; ?del=N — delete
+#   POST /cgi-bin/api/ptz?boot=N          after boot (homing) go to slot N; 0 — to the middle
+#   WebRTC (ROADMAP_SD 5.16, vrec webrtc.c), essentially WHEP:
+#   POST /cgi-bin/api/webrtc?src=main|gun body — browser SDP offer (application/sdp); reply 201, SDP answer
+#                                         (application/sdp), Location header — session address for closing
+#   POST /cgi-bin/api/webrtc?close=<session>  (or DELETE on Location) — close the session; otherwise vrec closes it
+#                                         itself after 30 s without STUN from the browser. Enabled in video: webrtc_port
+#   GET  /cgi-bin/api/speaker             speaker (ROADMAP_SD 5.21): "active" — of vrec (on, volume, max, what is playing,
+#                                         counter, error), "saved" — spk, spk_volume, spk_max in vrec.conf,
+#                                         "sounds" — own (custom/sounds), "stock" — stock prompts
+#   POST /cgi-bin/api/speaker?play=siren|chime|tone:<Hz>:<ms>|<name>[&sec=N][&vol=0..100][&repeat=1..10]
+#                                         play (interrupts the current one); sec — siren duration
+#   POST /cgi-bin/api/speaker?stop=1      stop
 #   POST /cgi-bin/api/speaker?spk=0|1&spk_volume=0..100&spk_max=0..100&spk_talk_volume=0..100&spk_talk_agc=0|1
-#                                         на ходу и в vrec.conf (talk — разговор из браузера, домофон)
-#   POST /cgi-bin/api/speaker/sound?name=<имя>   тело — WAV до 1 МБ (лучше PCM 16 бит, 16 кГц, моно) → custom/sounds
-#   POST /cgi-bin/api/speaker/sound?name=<имя>&delete=1   удалить свой звук
-#   Контроль зон (ROADMAP_SD 5.15, vrec zones.c), файл custom/app/zones.conf:
-#   GET  /cgi-bin/api/zones               "conf" — зоны из файла (min_frames, hold, cooldown, photo, min_cells, zones:
-#                                         [{src, on, mode, sens, preset, name, points: [[x,y],...] в % кадра без зума}],
-#                                         grid) или {"error"}; "state" — у запущенного vrec (/tmp/vrec.zones.json:
-#                                         сетка MotionSearch по сенсорам — уровни ячеек "lv", кроп "view", глушение
-#                                         "mute"; зоны — действует, событие, ячеек с движением, человек, счётчики);
-#                                         "stock" — есть ли стоковый /config/alarm_zone.cfg; ?state=1 — только "state"
-#   POST /cgi-bin/api/zones               тело — текст zones.conf (text/plain, до 4 КБ): проверяет vrec -Z, пишет файл;
-#                                         зоне main без @pan,tilt дописывается нынешнее положение головы;
-#                                         vrec перечитывает его сам за секунду, без перезапуска
-#   POST /cgi-bin/api/zones?import=stock  добавить зоны стока (gun, движение, чувствительность 3) к своим
-#   GET  /cgi-bin/api/events              последние события зон ({id, zone, src, name, time, dur, active, peak,
-#                                         person, photo}, новые сначала, до 50, с запуска vrec)
+#                                         on the fly and in vrec.conf (talk — conversation from the browser, intercom)
+#   POST /cgi-bin/api/speaker/sound?name=<name>   body — WAV up to 1 MB (preferably PCM 16 bit, 16 kHz, mono) → custom/sounds
+#   POST /cgi-bin/api/speaker/sound?name=<name>&delete=1   delete an own sound
+#   Zone monitoring (ROADMAP_SD 5.15, vrec zones.c), file custom/app/zones.conf:
+#   GET  /cgi-bin/api/zones               "conf" — zones from the file (min_frames, hold, cooldown, photo, min_cells, zones:
+#                                         [{src, on, mode, sens, preset, name, points: [[x,y],...] in % of the frame without zoom}],
+#                                         grid) or {"error"}; "state" — of the running vrec (/tmp/vrec.zones.json:
+#                                         MotionSearch grid per sensor — cell levels "lv", crop "view", muting
+#                                         "mute"; zones — active, event, cells with motion, person, counters);
+#                                         "stock" — whether the stock /config/alarm_zone.cfg exists; ?state=1 — only "state"
+#   POST /cgi-bin/api/zones               body — zones.conf text (text/plain, up to 4 KB): checked by vrec -Z, writes the file;
+#                                         a main zone without @pan,tilt gets the current head position appended;
+#                                         vrec rereads it itself within a second, without restart
+#   POST /cgi-bin/api/zones?import=stock  add the stock zones (gun, motion, sensitivity 3) to own ones
+#   GET  /cgi-bin/api/events              latest zone events ({id, zone, src, name, time, dur, active, peak,
+#                                         person, photo}, newest first, up to 50, since vrec start)
 #
-# Параметры — в строке запроса, в теле application/x-www-form-urlencoded или в теле application/json
-# (плоский объект: {"fps":10,"rotate":1}). Пустое значение (fps=) — вернуть умолчание vrec.
-# Ответ всегда JSON: {"ok":true,...} или {"ok":false,"error":"..."} с кодом 4xx/5xx.
+# Parameters — in the query string, in an application/x-www-form-urlencoded body or in an application/json body
+# (a flat object: {"fps":10,"rotate":1}). An empty value (fps=) — restore the vrec default.
+# The reply is always JSON: {"ok":true,...} or {"ok":false,"error":"..."} with a 4xx/5xx code.
 #
-# Новый vrec.conf сначала проверяет сам vrec (vrec -c файл -T), на карту пишется только правильный.
-# После перезапуска ждём, пока vrec не начнёт получать кадры (state running) или не встанет ждать раздел
-# записей (waiting). Если vrec за 20 с упал или не дошёл до кадров — возвращаем прежний vrec.conf и
-# перезапускаем ещё раз.
+# A new vrec.conf is first checked by vrec itself (vrec -c file -T), only a correct one is written to the SD card.
+# After a restart we wait until vrec starts receiving frames (state running) or starts waiting for the recordings
+# partition (waiting). If vrec crashed or did not get to frames within 20 s — restore the previous vrec.conf and
+# restart once more.
 PATH=/tmp/bin:/usr/sbin:/usr/bin:/sbin:/bin
-# ---------- память: запросы чтения ----------
-# Стоит в самом начале: sh разбирает скрипт по мере выполнения, и ждущий здесь процесс занимает в несколько
-# раз меньше памяти, чем дошедший до обработчиков.
-# 1. Запрос чтения — первый на выбывание, когда ядру не хватает памяти (run.sh ставит приложению -500): страница
-#    повторит запрос, а видео не прервётся. Только GET: POST запускает службы, и они унаследовали бы значение.
-# 2. Одновременно работают не больше двух запросов чтения, остальные ждут здесь свободное место (fd 7,
-#    /tmp/api.slotN) до 30 с и потом идут без него; ждущий занимает 0,1 МБ, работающий — 0,4–0,5. 12 запросов разом (загрузка страницы) забирали 4,7 МБ из 6
-#    доступных, и захват видео вставал.
+# ---------- memory: read requests ----------
+# Stands at the very beginning: sh parses the script as it executes, and a process waiting here takes several
+# times less memory than one that has reached the handlers.
+# 1. A read request is first to go when the kernel runs short of memory (run.sh sets -500 for the application): the page
+#    repeats the request and video is not interrupted. GET only: POST starts services, and they would inherit the value.
+# 2. No more than two read requests run at once, the others wait here for a free slot (fd 7,
+#    /tmp/api.slotN) for up to 30 s and then go without it; a waiting one takes 0.1 MB, a running one — 0.4–0.5. 12 requests at once (page load) took 4.7 MB of the 6
+#    available, and video capture stalled.
 if [ "$REQUEST_METHOD" = GET ]; then
     echo 500 > /proc/$$/oom_score_adj 2>/dev/null
     slot_i=0
@@ -196,11 +196,11 @@ if [ "$REQUEST_METHOD" = GET ]; then
     done
 fi
 
-# Корень своего хозяйства определяется по месту самого файла, а не зашивается: у разных плат
-# носитель монтируется по-разному (V851SE — /media, ST426 — /mnt/sdcard). Этот файл лежит в
-# <CUSTOM>/app/www/cgi-bin/api, то есть CUSTOM — четыре уровня вверх. Переопределяется
-# переменной окружения CUSTOM (её может задать httpd через -c или обёртка).
-# ${0%/*} — dirname средствами шелла: dirname есть не в каждом стоковом busybox.
+# The root of the whole setup is derived from the location of the file itself rather than hardcoded: different boards
+# mount the medium differently (V851SE — /media, ST426 — /mnt/sdcard). This file is in
+# <CUSTOM>/app/www/cgi-bin/api, i.e. CUSTOM is four levels up. Overridden by the
+# CUSTOM environment variable (httpd can set it via -c, or a wrapper).
+# ${0%/*} — dirname by shell means: not every stock busybox has dirname.
 if [ -z "${CUSTOM:-}" ]; then
     _me=$0
     case "$_me" in */*) _d=${_me%/*} ;; *) _d=. ;; esac
@@ -208,7 +208,7 @@ if [ -z "${CUSTOM:-}" ]; then
 fi
 APPDIR=$CUSTOM/app
 CONF=$APPDIR/vrec.conf
-CONFHELP=$APPDIR/vrec.conf.help     # справка по ключам — в начало vrec.conf (conf_write)
+CONFHELP=$APPDIR/vrec.conf.help     # key reference — at the beginning of vrec.conf (conf_write)
 VREC=$APPDIR/vrec
 STATUS=/tmp/vrec.json
 ZOOMCMD=/tmp/vrec.zoom
@@ -219,8 +219,8 @@ OSDCMD=/tmp/vrec.osd
 LEVEL=/tmp/vrec.level
 LOGCONF=$CUSTOM/etc/log.conf
 NETCONF=$CUSTOM/etc/net.conf
-# Службы: у V851SE лежат в корне custom/, в вынесенной раскладке — в svc/ (doc/runtime.md).
-# Берём svc/, если он есть, иначе корень — чтобы работало на обеих платах.
+# Services: on V851SE they are in the root of custom/, in the split layout — in svc/ (doc/runtime.md).
+# Take svc/ if present, otherwise the root — so that it works on both boards.
 _svc=$CUSTOM/svc
 [ -d "$_svc" ] || _svc=$CUSTOM
 TIMESYNC=$_svc/timesync.sh
@@ -239,8 +239,8 @@ ZEVENTS=/tmp/vrec.events.json
 STOCK_ZONES=/config/alarm_zone.cfg
 SOUND_MAX=1048576
 SOUND_COUNT=32
-# Стоковые подсказки: <каталог>/<имя>.g711a. $CUSTOM/voice — для плат, где их приходится возить на карте
-# (ST426), остальное — rootfs V851SE. Те же каталоги плата называет vrec: SPK_VOICE_DIRS в board.mk.
+# Stock prompts: <directory>/<name>.g711a. $CUSTOM/voice — for boards where they have to be carried on the SD card
+# (ST426), the rest is the V851SE rootfs. The board names the same directories to vrec: SPK_VOICE_DIRS in board.mk.
 STOCK_VOICES="$CUSTOM/voice /usr/bin/VoiceGeneral /usr/bin/VoiceEN"
 PTZSTATE=/tmp/vrec.ptz.json
 PRESETS=$APPDIR/ptz.conf
@@ -259,24 +259,24 @@ NL='
 '
 trap 'rm -f $TMP.*' EXIT
 
-# Второй httpd (ONVIF, onvif.sh) зовёт этот же скрипт под именами cgi-bin/snap и cgi-bin/mjpeg: под ними доступны
-# только снимок и MJPEG, остальной API — нет (там нет проверки пароля admin).
+# The second httpd (ONVIF, onvif.sh) calls this same script as cgi-bin/snap and cgi-bin/mjpeg: under those names only
+# the snapshot and MJPEG are available, the rest of the API is not (there is no admin password check there).
 case "${SCRIPT_NAME##*/}" in
 snap|mjpeg) PATH_INFO=/${SCRIPT_NAME##*/} ;;
 esac
 
-send_file() {   # send_file <файл>: тело ответа — файл. exec заменяет shell, trap EXIT уже не сработает — убрать $TMP.* сейчас
-    rm -f $TMP.*                # иначе каждый запрос оставлял пару файлов в tmpfs (ROADMAP_SD 5.34)
+send_file() {   # send_file <file>: the reply body is the file. exec replaces the shell, trap EXIT will no longer fire — remove $TMP.* now
+    rm -f $TMP.*                # otherwise every request left a couple of files in tmpfs (ROADMAP_SD 5.34)
     exec cat "$1"
 }
 
-# ---------- ответ ----------
+# ---------- reply ----------
 
-# Разбор JSON (ROADMAP_SD 5.46): jf, jfv и $JF — в custom/lib/json.sh (подключается ниже, до первого вызова).
-# jpart "<объект JSON>" key ... → "key":value,"key":value — часть объекта из названных ключей, в названном порядке;
-# значения — как в источнике (jsonfilter -j: текст JSON), ключ, которого нет, пропускается. Звать в $(...): переменные
-# J_* (jsonfilter пишет их с export) дальше подоболочки не уходят, вывод никакой sed не трогает — в значениях свой текст.
-# Код 1 — jsonfilter не выдал ничего: объект не разобран или на карте сборка без -j; тогда ответ — 500 с $JPART_ERR.
+# JSON parsing (ROADMAP_SD 5.46): jf, jfv and $JF — in custom/lib/json.sh (sourced below, before the first call).
+# jpart "<JSON object>" key ... → "key":value,"key":value — the part of the object with the named keys, in the named order;
+# values are as in the source (jsonfilter -j: JSON text), a missing key is skipped. Call inside $(...): the J_*
+# variables (jsonfilter writes them with export) do not get past the subshell, no sed touches the output — values contain custom text.
+# Code 1 — jsonfilter produced nothing: the object was not parsed or the card has a build without -j; then the reply is 500 with $JPART_ERR.
 JPART_ERR="cannot read the settings: bin/jsonfilter on the card must be the compact-2 build (tools/build_jsonfilter.sh, then deploy bin/jsonfilter)"
 jpart() {
     _j=$1; shift
@@ -289,35 +289,35 @@ jpart() {
     for _k; do eval "_v=\$J_$_k"; [ -z "$_v" ] || _o="$_o${_o:+,}\"$_k\":$_v"; done
     printf '%s\n' "$_o"
 }
-# live_val <key> → значение ключа из $saved для команды vrec на ходу (файл "ключ=значение" по строкам)
+# live_val <key> → value of the key from $saved for an on-the-fly command to vrec (a file of "key=value" lines)
 live_val() {
     v=$(echo "$saved" | jf -e "@.$1")
     case "$v" in *"
 "*) fail 500 "$1: a line break in the value" ;; esac
 }
 
-if [ ! -x $CUSTOM/bin/jsonfilter ]; then  # без него все разборы молча дают пусто: сказать прямо
+if [ ! -x $CUSTOM/bin/jsonfilter ]; then  # without it all parsing silently yields nothing: say so directly
     printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
         "{\"ok\":false,\"error\":\"no $CUSTOM/bin/jsonfilter on the card: run tools/build_jsonfilter.sh and deploy bin/jsonfilter\"}"
     exit 0
 fi
-# JF в lib/json.sh тоже зашит под V851SE — переопределяем под найденный CUSTOM до подключения.
+# JF in lib/json.sh is also hardcoded for V851SE — override it for the found CUSTOM before sourcing.
 JF=$CUSTOM/bin/jsonfilter
 if [ -r $CUSTOM/lib/json.sh ]; then
-    . $CUSTOM/lib/json.sh                   # js: строка → JSON-строка в кавычках; jf, jfv — разбор
-    JF=$CUSTOM/bin/jsonfilter               # json.sh переприсваивает JF — вернуть свой путь
-    type jf > /dev/null 2>&1 || {           # старый lib/json.sh (только js, jsn): все разборы молча дали бы пусто
+    . $CUSTOM/lib/json.sh                   # js: string → quoted JSON string; jf, jfv — parsing
+    JF=$CUSTOM/bin/jsonfilter               # json.sh reassigns JF — restore our own path
+    type jf > /dev/null 2>&1 || {           # old lib/json.sh (only js, jsn): all parsing would silently yield nothing
         printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
             "{\"ok\":false,\"error\":\"$CUSTOM/lib/json.sh on the card is outdated (no jf): deploy custom/lib\"}"
         exit 0
     }
-else                                        # без js любой ответ со строкой — битый JSON: сказать прямо
+else                                        # without js any reply with a string is broken JSON: say so directly
     printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' \
         "{\"ok\":false,\"error\":\"no $CUSTOM/lib/json.sh on the card: deploy custom/lib\"}"
     exit 0
 fi
 
-reply() {   # reply <код> <json>
+reply() {   # reply <code> <json>
     case $1 in
     200) t=OK ;; 400) t="Bad Request" ;; 404) t="Not Found" ;; 405) t="Method Not Allowed" ;;
     409) t=Conflict ;; 503) t="Service Unavailable" ;; *) t="Internal Server Error" ;;
@@ -327,7 +327,7 @@ reply() {   # reply <код> <json>
     exit 0
 }
 
-fail() {    # fail <код> <текст> [дополнительные поля JSON]
+fail() {    # fail <code> <text> [extra JSON fields]
     reply "$1" "{\"ok\":false,\"error\":$(js "$2")${3:+,$3}}"
 }
 
@@ -335,9 +335,9 @@ need() {    # need GET|POST
     [ "$REQUEST_METHOD" = "$1" ] || fail 405 "use $1 for $PATH_INFO"
 }
 
-# ---------- параметры: $TMP.params, строки key=value (значение уже декодировано) ----------
+# ---------- parameters: $TMP.params, key=value lines (value already decoded) ----------
 
-json_to_form() {    # плоский JSON-объект → строки key=value; вложенные объекты и массивы — ошибка
+json_to_form() {    # flat JSON object → key=value lines; nested objects and arrays are an error
     awk 'BEGIN { RS = "\001" }
     function err(m) { print "json: " m > "/dev/stderr"; bad = 1; exit 1 }
     function ws() { while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++ }
@@ -376,8 +376,8 @@ json_to_form() {    # плоский JSON-объект → строки key=valu
     }'
 }
 
-# Пара key=value из запроса → $TMP.params. Форму и строку запроса (%XX и +) декодирует busybox httpd -d — только
-# если в паре есть что декодировать: каждый вызов — процесс, а запрос страницы почти всегда без них.
+# A key=value pair from the request → $TMP.params. busybox httpd -d decodes the form and the query string (%XX and +) — only
+# if the pair has something to decode: each call is a process, and a page request almost never has any.
 kv_param() {
     [ -n "$1" ] || return 0
     k=${1%%=*}
@@ -388,7 +388,7 @@ kv_param() {
     printf '%s=%s\n' "$k" "$v" >> $TMP.params
 }
 
-# Порядок (param берёт последнее): тело JSON, строка запроса, тело формы.
+# Order (param takes the last one): JSON body, query string, form body.
 read_params() {
     : > $TMP.params
     form=
@@ -409,7 +409,7 @@ read_params() {
     while IFS= read -r kv || [ -n "$kv" ]; do kv_param "$kv"; done < $TMP.raw
 }
 
-param() {   # param <имя> → значение последнего, код 1 — нет такого. Без внешних команд: зовут часто.
+param() {   # param <name> → value of the last one, code 1 — none. No external commands: called often.
     _f=1
     while IFS= read -r _l; do
         case "$_l" in "$1="*) _v=${_l#*=}; _f=0 ;; esac
@@ -418,14 +418,14 @@ param() {   # param <имя> → значение последнего, код 1
     return $_f
 }
 
-# ---------- приложение ----------
+# ---------- application ----------
 
-app_conf() {    # APP, ARGS из app.conf — как в run.sh
+app_conf() {    # APP, ARGS from app.conf — as in run.sh
     APP= ARGS=
     [ -f $APPDIR/app.conf ] && tr -d '\r' < $APPDIR/app.conf > $TMP.appconf && . $TMP.appconf
 }
 
-app_pid() {     # pid запущенного приложения или пусто
+app_pid() {     # pid of the running application or empty
     p=
     [ -r $APPPID ] && { read -r p || :; } < $APPPID
     [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo "$p"
@@ -436,19 +436,19 @@ is_vrec() {
     [ "${APP##*/}" = vrec ]
 }
 
-vrec_status() { # vrec_status <pid>: /tmp/vrec.json, если он от этого процесса
+vrec_status() { # vrec_status <pid>: /tmp/vrec.json if it is from this process
     [ -n "$1" ] && grep -q "^{\"pid\":$1," $STATUS 2>/dev/null && cat $STATUS
 }
 
-run_app() {     # run_app start|stop|restart → $RUN_OUT, код run.sh
-    RUN_OUT=$(sh $APPDIR/run.sh "$1" 2>&1 9>&-)   # 9 — lock: приложению не наследовать
+run_app() {     # run_app start|stop|restart → $RUN_OUT, run.sh exit code
+    RUN_OUT=$(sh $APPDIR/run.sh "$1" 2>&1 9>&-)   # 9 — lock: the application must not inherit it
     rc=$?
-    # 5.38: профили ONVIF (размер кадра, звук, PTZ) — из vrec.conf; перезапуск vrec — повод их пересобрать.
+    # 5.38: ONVIF profiles (frame size, audio, PTZ) — from vrec.conf; a vrec restart is a reason to rebuild them.
     [ "$1" = stop ] || [ ! -f $ONVIFSH ] || sh $ONVIFSH conf < /dev/null > /dev/null 2>&1 9>&-
     return $rc
 }
 
-# После старта: ждать running/waiting от нового vrec. 0 — дождались, 1 — нет (причина в $WHY).
+# After start: wait for running/waiting from the new vrec. 0 — got it, 1 — not (reason in $WHY).
 wait_vrec() {
     i=0
     while [ $i -lt 40 ]; do
@@ -466,28 +466,28 @@ wait_vrec() {
     return 1
 }
 
-lock() {        # одна меняющая операция за раз
+lock() {        # one modifying operation at a time
     exec 9> /tmp/api.lock
     flock -n 9 || fail 409 "another request is changing the camera, try later"
 }
 
-saved_json() {  # saved_json <vrec.conf> → настройки, как их увидит vrec (без ARGS из app.conf)
+saved_json() {  # saved_json <vrec.conf> → settings as vrec will see them (without ARGS from app.conf)
     $VREC -c "$1" -S "" -T 2> $TMP.err
 }
 
-# Кэш ответов vrec (5.6): запуск vrec — 3,4 МБ с карты и 0,1–0,5 с, а страница спрашивает настройки почти с каждой
-# вкладки. Файл /tmp/api.cache.<что>: первая строка — ключ (inode, размер и время vrec; у настроек ещё md5
-# vrec.conf), дальше ответ. Новый пишется через mv: запросов чтения бывает два одновременно.
+# Cache of vrec replies (5.6): running vrec means 3.4 MB from the card and 0.1–0.5 s, and the page asks for settings on almost
+# every tab. File /tmp/api.cache.<what>: first line — the key (inode, size and time of vrec; for settings also md5 of
+# vrec.conf), then the reply. A new one is written via mv: there can be two read requests at once.
 vrec_sig() { stat -c '%i %s %Y' $VREC 2>/dev/null; }
-cache_put() {   # cache_put <файл> <ключ> <ответ>: через $TMP.cache — его убирает trap, если процесс не дошёл до mv
+cache_put() {   # cache_put <file> <key> <reply>: via $TMP.cache — trap removes it if the process did not reach mv
     printf '%s\n%s\n' "$2" "$3" > $TMP.cache && mv -f $TMP.cache $1 || rm -f $TMP.cache
 }
 
-conf_json() {   # conf_json → $saved: vrec.conf, как его видит vrec (vrec -T; нет файла — умолчания), или ошибка 500
+conf_json() {   # conf_json → $saved: vrec.conf as vrec sees it (vrec -T; no file — defaults), or error 500
     [ -x $VREC ] || fail 500 "no $VREC"
     _s=$(vrec_sig) _c=/tmp/api.cache.conf _kk= saved=
     if [ -f $CONF ]; then _k="$_s $(md5sum < $CONF)"; else _k="$_s none"; fi
-    [ -n "$_s" ] && [ -f $_c ] && { read -r _kk; read -r saved; } < $_c    # без подписи vrec кэш не годится
+    [ -n "$_s" ] && [ -f $_c ] && { read -r _kk; read -r saved; } < $_c    # without a vrec signature the cache is no good
     [ -n "$_s" ] && [ "$_kk" = "$_k" ] && [ -n "$saved" ] && return 0
     if [ -f $CONF ]; then
         saved=$(saved_json $CONF) || fail 500 "$CONF is invalid: $(cat $TMP.err)"
@@ -498,25 +498,25 @@ conf_json() {   # conf_json → $saved: vrec.conf, как его видит vrec
     return 0
 }
 
-vrec_help() {   # vrec_help → $SIZES ("1280x720 1024x576 ..."), $FPS ("1280x720=5,10,15 ...") из vrec -h
+vrec_help() {   # vrec_help → $SIZES ("1280x720 1024x576 ..."), $FPS ("1280x720=5,10,15 ...") from vrec -h
     _k=$(vrec_sig) _c=/tmp/api.cache.help _kk=
     [ -n "$_k" ] && [ -f $_c ] && { read -r _kk; read -r SIZES; read -r FPS; } < $_c
     [ -n "$_k" ] && [ "$_kk" = "$_k" ] && [ -n "$SIZES" ] && [ -n "$FPS" ] && return 0
     $VREC -h > $TMP.h 2>&1
     SIZES=$(sed -n 's/^frame sizes[^:]*: //p' $TMP.h)
     FPS=$(sed -n 's/^fps by size[^:]*: //p' $TMP.h)
-    [ -n "$_k" ] && [ -n "$SIZES" ] && [ -n "$FPS" ] &&     # vrec -h не отработал (память) — пустое не кэшировать
+    [ -n "$_k" ] && [ -n "$SIZES" ] && [ -n "$FPS" ] &&     # vrec -h failed (memory) — do not cache an empty result
         cache_put $_c "$_k" "$SIZES
 $FPS"
     return 0
 }
 
-# conf_write: ключи из $TMP.set → vrec.conf, если vrec их принимает. Итог: $changed, $saved, $TMP.old.
+# conf_write: keys from $TMP.set → vrec.conf if vrec accepts them. Result: $changed, $saved, $TMP.old.
 conf_write() {
-    # Новый файл: старые строки (с комментариями) без заданных ключей + заданные ключи с непустым значением.
+    # New file: old lines (with comments) without the given keys + the given keys with a non-empty value.
     [ -f $CONF ] && tr -d '\r' < $CONF > $TMP.old || : > $TMP.old
-    # В начале файла — справка по ключам ($CONFHELP), всегда текущая: старый блок справки и прежняя
-    # однострочная шапка убираются, свежий блок ставится первым.
+    # At the beginning of the file — the key reference ($CONFHELP), always current: the old reference block and the former
+    # one-line header are removed, a fresh block is put first.
     if [ -f $CONFHELP ]; then
         { cat $CONFHELP
           awk '/^# ==== vrec.conf: справка/ { h = 1 } !h && !/^# custom\/app\/vrec.conf: settings for vrec/
@@ -524,7 +524,7 @@ conf_write() {
     elif [ -s $TMP.old ]; then cp $TMP.old $TMP.base; else
         printf '# custom/app/vrec.conf: settings for vrec (key=value), written by HTTP API. Keys: vrec -h\n' > $TMP.base
     fi
-    # Ключ остаётся на своём месте в файле: те же значения → тот же файл, changed=false.
+    # A key stays in its place in the file: same values → same file, changed=false.
     awk -F= 'NR == FNR { k = $1; sub(/^[^=]*=/, ""); if (!(k in val)) order[++n] = k; val[k] = $0; next }
              { key = $1; gsub(/[ \t]/, "", key) }
              /^[ \t]*#/ || !(key in val) { print; next }
@@ -533,7 +533,7 @@ conf_write() {
         $TMP.set $TMP.base > $TMP.new
     saved=$(saved_json $TMP.new) || fail 400 "$(sed "s|$TMP.new|vrec.conf|" $TMP.err)"
 
-    # changed — изменились ключи; одни комментарии (обновили справку) — файл пишется, но vrec не перезапускается
+    # changed — keys changed; only comments (reference updated) — the file is written but vrec is not restarted
     changed=true
     grep -v '^[[:space:]]*#' $TMP.old > $TMP.ok; grep -v '^[[:space:]]*#' $TMP.new > $TMP.nk
     cmp -s $TMP.ok $TMP.nk && changed=false
@@ -542,30 +542,30 @@ conf_write() {
     fi
 }
 
-zoom_now() {    # zoom_now <pid> → объект "zoom" из /tmp/vrec.json или пусто (vrec без зума)
+zoom_now() {    # zoom_now <pid> → "zoom" object from /tmp/vrec.json or empty (vrec without zoom)
     vrec_status "$1" | jf -e '@.zoom' | grep -v '^null$'
 }
 
 
-json_obj() {    # json_obj <ключ> <pid> → объект "ключ":{...} из /tmp/vrec.json или пусто
+json_obj() {    # json_obj <key> <pid> → object "key":{...} from /tmp/vrec.json or empty
     vrec_status "$2" | jf -e "@.$1" | grep '^{'
 }
 
-int_param() {   # int_param <имя> → целое или ошибка 400
+int_param() {   # int_param <name> → integer or error 400
     v=$(param "$1") || return 1
     case "$v" in ''|-|*[!0-9-]*|?*-*) fail 400 "$1 must be an integer" ;; esac
     echo "$v"
 }
 
-when() {        # when <ГГГГММДД[ччмм[сс]]> <дополнение до 14 цифр> → 14 цифр (проверка — у вызывающего)
+when() {        # when <YYYYMMDD[hhmm[ss]]> <padding up to 14 digits> → 14 digits (the caller checks)
     printf '%s%s\n' "$1" "${2:${#1}}"
 }
 
-# ---------- обработчики: модули в $APPDIR/api.d, подгружаются по адресу запроса ----------
-# (ROADMAP_SD 5.6) Весь API одним файлом — 120 КБ: sh разбирал его целиком на каждый запрос, это 0,3 МБ памяти и
-# 0,2 с ещё до обработчика. Теперь здесь только общее, а обработчики группы — в своём модуле (api.d/<группа>.sh).
+# ---------- handlers: modules in $APPDIR/api.d, loaded by request path ----------
+# (ROADMAP_SD 5.6) The whole API in one file is 120 KB: sh parsed all of it on every request, that is 0.3 MB of memory and
+# 0.2 s even before the handler. Now only the common part is here, and a group's handlers are in its own module (api.d/<group>.sh).
 API_D=$APPDIR/api.d
-use() {         # use <модуль> ... — подключить api.d/<модуль>.sh
+use() {         # use <module> ... — source api.d/<module>.sh
     for _m; do
         [ -r $API_D/$_m.sh ] || fail 500 "no $API_D/$_m.sh on the card: deploy app/api.d"
         . $API_D/$_m.sh

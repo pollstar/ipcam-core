@@ -1,109 +1,111 @@
-# Ещё не разделённое
+**English** | [Русский](README.ru.md)
 
-Каталог пуст: `osd.c`, `conf.c`, `vrec.c`, `pipe.c`, `record.c`, `light.c`, `ptz.c`, `photo.c` и `audio.c` уже отделены от MPP Allwinner и лежат
-в `src/core/`.
+# Not yet separated
 
-Остался `zoom.c`: он ещё в проекте платы V851SE (`openipc_v851se/app/src/vrec/`). Каталог оставлен как место для следующего переносимого
-модуля и как напоминание, что перенос не закончен.
+The directory is empty: `osd.c`, `conf.c`, `vrec.c`, `pipe.c`, `record.c`, `light.c`, `ptz.c`, `photo.c` and `audio.c` are already separated from Allwinner MPP and are
+in `src/core/`.
 
-## Что осталось за V851SE при переносе `vrec.c`
+`zoom.c` remains: it is still in the V851SE board project (`openipc_v851se/app/src/vrec/`). The directory is kept as a place for the next module being
+moved and as a reminder that the move is not finished.
 
-Сам V851SE на общий `vrec.c` ещё не переведён и собирается со своей копией. При переводе это
-уйдёт в его `hal_video.c`:
+## What remained for the V851SE when `vrec.c` was moved
 
-- `AW_MPI_SYS_*`, `log_init`, уровень журнала cedarc, `ALSA_CONFIG_PATH` — в `hal_video_init`;
-- переключение сенсора на 25 к/с и его сторож (`sensor_check`, `sensor_fail`, `sensor_restore`) — к
-  захвату; возможно, понадобится вызов раз в секунду, которого в контракте пока нет;
-- `mpp_log_json` и `sensor_json` — в `hal_video_json`;
-- `Bind` и `EnableVirChn` — в `hal_venc_create`, `StartRecvPic` — в `hal_venc_start`.
+The V851SE itself has not yet been switched to the common `vrec.c` and builds with its own copy. When it is switched, this
+will go into its `hal_video.c`:
 
-## Что осталось за V851SE при переносе `light.c`
+- `AW_MPI_SYS_*`, `log_init`, the cedarc log level, `ALSA_CONFIG_PATH` — into `hal_video_init`;
+- switching the sensor to 25 fps and its guard (`sensor_check`, `sensor_fail`, `sensor_restore`) — to the
+  capture; a once-a-second call may be needed, which the contract does not have yet;
+- `mpp_log_json` and `sensor_json` — into `hal_video_json`;
+- `Bind` and `EnableVirChn` — into `hal_venc_create`, `StartRecvPic` — into `hal_venc_start`.
 
-Сам V851SE собирается со своей копией. При переводе в его `hal_light.c` уйдёт:
+## What remained for the V851SE when `light.c` was moved
 
-- ИК — GPIO 131; IR-cut — GPIO 138 вместе с импульсом TMI8150 (`tmi_ircut`) — `hal_ir_led`, `hal_ircut_set`;
-- белый — sysfs pwm2, период 50 мкс, полярность обратная, `enable=0` свет не гасит — `hal_white_led`;
-- датчик — `/sys/class/gpadc/data` — `hal_light_sensor`; потолок 1790 — `hal_light_sensor_sat`.
+The V851SE itself builds with its own copy. When it is switched, its `hal_light.c` will take:
 
-Отличие от старой копии: при выходе гаснет и ИК, а не только белый. Профиль ISP теперь грузит `pipe_start`,
-из `vi.c` этот вызов надо убрать.
+- IR — GPIO 131; IR-cut — GPIO 138 together with a TMI8150 pulse (`tmi_ircut`) — `hal_ir_led`, `hal_ircut_set`;
+- white — sysfs pwm2, period 50 µs, inverted polarity, `enable=0` does not turn the light off — `hal_white_led`;
+- sensor — `/sys/class/gpadc/data` — `hal_light_sensor`; ceiling 1790 — `hal_light_sensor_sat`.
 
-## Что осталось за V851SE при переносе `ptz.c`
+A difference from the old copy: on exit the IR goes off too, not only the white light. The ISP profile is now loaded by `pipe_start`;
+that call has to be removed from `vi.c`.
 
-Общий `ptz.c` ходит к моторам только через `hal_ptz.h`. Код TMI8150 целиком остался в старой копии
-(`openipc_v851se/app/src/vrec/ptz.c`). При переводе в `hal_ptz.c` V851SE уйдёт:
+## What remained for the V851SE when `ptz.c` was moved
 
-- обмен по SPI, включение чипа (GPIO224), `tmi_init`; «чип вышел из сброса» — `hal_ptz_needs_homing`;
-- счётчик чипа 13-битный, поэтому ход длиннее 8191 шага делить самому, а `hal_ptz_pos` собирать из начала хода и
-  пройденного;
-- `tmi_ircut` и мьютекс, общий с моторами, — нужны его `hal_light.c`;
-- рабочий диапазон `ptz_period` 155..159: выше 159 скорость немонотонна, ниже 136 мотор теряет шаги.
+The common `ptz.c` talks to the motors only through `hal_ptz.h`. The TMI8150 code stayed entirely in the old copy
+(`openipc_v851se/app/src/vrec/ptz.c`). When switched, the V851SE `hal_ptz.c` will take:
 
-## Что осталось за V851SE при переносе `photo.c`
+- the SPI exchange, chip enable (GPIO224), `tmi_init`; "the chip has come out of reset" — `hal_ptz_needs_homing`;
+- the chip counter is 13-bit, so travel longer than 8191 steps has to be split by hand, and `hal_ptz_pos` assembled from the start of travel and
+  the distance covered;
+- `tmi_ircut` and the mutex shared with the motors — needed by its `hal_light.c`;
+- the working range of `ptz_period` is 155..159: above 159 the speed is non-monotonic, below 136 the motor loses steps.
 
-Общий `photo.c` берёт готовый JPEG через `hal_snap_get` / `hal_snap_release`. В старой копии
-(`openipc_v851se/app/src/vrec/photo.c`) остались:
+## What remained for the V851SE when `photo.c` was moved
 
-- второй канал VI как источник снимка и проверка свободной памяти ION перед ним;
-- `photo_zoom` — увеличение снимка через GDC;
-- наложение OSD на JPEG;
-- сторож зависшего кодера: в общем коде `photo_stuck()` всегда 0, `photo_exit_claim()` всегда 1.
+The common `photo.c` takes a ready JPEG through `hal_snap_get` / `hal_snap_release`. In the old copy
+(`openipc_v851se/app/src/vrec/photo.c`) there remain:
 
-## Что осталось за V851SE при переносе `npu.c`
+- a second VI channel as the snapshot source and a check of free ION memory before it;
+- `photo_zoom` — enlarging the snapshot via GDC;
+- OSD overlay onto the JPEG;
+- the guard for a hung encoder: in the common code `photo_stuck()` is always 0, `photo_exit_claim()` always 1.
 
-Общий `npu.c` получает от `hal_npu.h` готовые рамки. Сам V851SE собирается со своей копией
-(`openipc_v851se/app/src/vrec/npu.c`). При переводе в его `hal_npu.c` уйдёт:
+## What remained for the V851SE when `npu.c` was moved
 
-- VIPLite: загрузка модели через mmap, буферы, их сброс, копия выходов в кэшируемую память — `hal_npu_init`,
-  `hal_npu_run`; разбор — `yolo.c` из `src/core` (`NPU_YOLO := 1` в `board.mk`), вид сети — `hal_npu_info`;
-- отдельный VIPP под вход модели (vipp + 4), отражение, letterbox — `hal_npu_open` / `hal_npu_close`; рамки
-  отдавать уже без полей;
-- кадры этого VIPP копятся в VirChn. Старый поток читал каждый, общий зовёт `hal_npu_run` только `npu_rate` раз в
-  секунду: HAL обязан сам выбросить накопившиеся и взять свежий;
-- кадр прогона — `hal_npu_frame`: NV12 без полей, у моделей NV21 поменять U и V. Кадр лежит во входном буфере
-  сети, он один на оба сенсора — поэтому между `run` и `release` другой источник не запускается.
+The common `npu.c` receives ready boxes from `hal_npu.h`. The V851SE itself builds with its own copy
+(`openipc_v851se/app/src/vrec/npu.c`). When switched, its `hal_npu.c` will take:
 
-Из `/tmp/vrec.json` ушли `vipp`, `frames` и `post_cpu_ms`; `model` — вид сети от HAL, `input` — без «nv12»/«nv21».
+- VIPLite: loading the model via mmap, buffers, flushing them, copying outputs into cached memory — `hal_npu_init`,
+  `hal_npu_run`; decoding is `yolo.c` from `src/core` (`NPU_YOLO := 1` in `board.mk`), the network type is `hal_npu_info`;
+- a separate VIPP for the model input (vipp + 4), mirroring, letterbox — `hal_npu_open` / `hal_npu_close`; boxes
+  are to be returned already without the padding;
+- frames of this VIPP pile up in the VirChn. The old thread read every one, the common one calls `hal_npu_run` only `npu_rate` times a
+  second: the HAL must discard the accumulated ones itself and take the freshest;
+- the inference frame is `hal_npu_frame`: NV12 without padding, for NV21 models swap U and V. The frame lies in the network's input
+  buffer, which is one for both sensors — so another source is not run between `run` and `release`.
 
-## Что осталось за V851SE при переносе `audio.c`
+`vipp`, `frames` and `post_cpu_ms` are gone from `/tmp/vrec.json`; `model` is the network type from the HAL, `input` has no "nv12"/"nv21".
 
-Общий `audio.c` берёт PCM через `hal_ai_*` и кодирует сам (vo-aacenc, свой A-law). Сам V851SE собирается со своей
-копией (`openipc_v851se/app/src/vrec/audio.c`). При переводе в его `hal_audio.c` уйдёт:
+## What remained for the V851SE when `audio.c` was moved
 
-- `AW_MPI_AI_*` вместе с AEC и ANS (`ai_aec_en`, `aec_delay_ms`, `ai_ans_en`) — `hal_ai_start`, `hal_ai_get`,
+The common `audio.c` takes PCM through `hal_ai_*` and encodes it itself (vo-aacenc, own A-law). The V851SE itself builds with its own
+copy (`openipc_v851se/app/src/vrec/audio.c`). When switched, its `hal_audio.c` will take:
+
+- `AW_MPI_AI_*` together with AEC and ANS (`ai_aec_en`, `aec_delay_ms`, `ai_ans_en`) — `hal_ai_start`, `hal_ai_get`,
   `hal_ai_release`;
-- микшер ALSA: `MIC1 gain volume` — `hal_ai_gain`, `MIC1 Switch` — включить в `hal_ai_start`, выключить в
-  `hal_ai_stop`, в том числе без `start`;
-- `AW_MPI_AENC_*` не нужен. Оставить аппаратный кодер — значит вернуть пакеты в контракт; пока незачем.
+- the ALSA mixer: `MIC1 gain volume` — `hal_ai_gain`, `MIC1 Switch` — turn on in `hal_ai_start`, turn off in
+  `hal_ai_stop`, including without `start`;
+- `AW_MPI_AENC_*` is not needed. Keeping the hardware encoder would mean bringing packets back into the contract; no reason to for now.
 
-Из копии не перенесён отдельный поток пакетов: кодирование идёт в потоке захвата.
+The separate packet thread was not carried over from the copy: encoding runs in the capture thread.
 
-## Как переносить
+## How to move a module
 
-На пройденных модулях порядок получился такой:
+On the modules done so far the order turned out as follows:
 
-1. **Найти, что именно в модуле платформенное.** Не только вызовы SDK: у `conf.c` вызовов MPP
-   не было вовсе, а платформенными оказались *числа* — ход моторов, размеры кадра, путь к
-   модели NPU. Умолчания одной камеры в общем коде — та же связность, что и прямой вызов SDK.
-2. **Описать границу раньше правки.** `include/hal/hal_overlay.h` для наложения,
-   `include/core/defaults.h` для настроек. Граница пишется под обе платы сразу: если у второй
-   платы примитива нет (у Fullhan нет контуров рамок), это решается в границе — возвратом -1 и
-   запасным ходом, а не `#if` по имени платформы.
-3. **Проверить сборку на крайних наборах функций**, а не только на своём: `FEAT_*` все в 1 и
-   все в 0. Поля `struct vrec_cfg` разведены по `#if FEAT_*`, и код, который их трогает,
-   обязан быть разведён так же.
-4. **Старую копию удалить**, когда на общий модуль перейдёт и старая плата. Две копии одного модуля расходятся за неделю.
+1. **Find what exactly in the module is platform-specific.** Not only SDK calls: `conf.c` had no MPP calls
+   at all, and the platform-specific things turned out to be *numbers* — motor travel, frame sizes, the path to the
+   NPU model. One camera's defaults in common code are the same coupling as a direct SDK call.
+2. **Describe the boundary before editing.** `include/hal/hal_overlay.h` for overlay,
+   `include/core/defaults.h` for settings. The boundary is written for both boards at once: if the second
+   board lacks a primitive (Fullhan has no box outlines), this is solved at the boundary — by returning -1 and
+   a fallback path, not by `#if` on the platform name.
+3. **Check the build on the extreme feature sets**, not only on your own: all `FEAT_*` at 1 and
+   all at 0. The fields of `struct vrec_cfg` are split by `#if FEAT_*`, and code that touches them
+   must be split the same way.
+4. **Delete the old copy** once the old board moves to the common module too. Two copies of one module diverge within a week.
 
-## Что осталось за V851SE при переносе `speaker.c`
+## What remained for the V851SE when `speaker.c` was moved
 
-Общий `speaker.c` играет только через `hal_audio.h` (`hal_ao_*`); ALSA в нём больше нет. Сам V851SE
-собирается со своей копией (`openipc_v851se/app/src/vrec/speaker.c`). При переводе в его `hal_audio.c` уйдёт:
+The common `speaker.c` plays only through `hal_audio.h` (`hal_ao_*`); there is no ALSA in it any more. The V851SE itself
+builds with its own copy (`openipc_v851se/app/src/vrec/speaker.c`). When switched, its `hal_audio.c` will take:
 
-- `plughw:0,0`, S16 моно 16 кГц, буфер 100 мс — `hal_ao_start`, `hal_ao_send`, `snd_pcm_drain` — `hal_ao_drain`;
-- усилитель: `LINEOUT volume` = 27, `LINEOUT Switch`, `SPK Switch` — в `hal_ao_start` / `hal_ao_stop`
-  (`hal_ao_stop` без `start` — просто выключить усилитель);
-- опора AEC: открыть и подготовить `hw:1,0` на время вывода (`ref_open`) — в `hal_ao_start`;
-- сторож усилителя: MPP при запуске захвата и стоковый хук ALSA оставляют `SPK Switch` включённым, старая копия
-  раз в секунду проверяла и выключала. В контракте такого вызова нет — выключать в `hal_ai_start` после запуска
-  захвата либо своим таймером в HAL;
-- пути: `SPK_SOUNDS := /media/custom/sounds`, `SPK_VOICE_DIRS := /usr/bin/VoiceGeneral /usr/bin/VoiceEN` в `board.mk`.
+- `plughw:0,0`, S16 mono 16 kHz, 100 ms buffer — `hal_ao_start`, `hal_ao_send`, `snd_pcm_drain` — `hal_ao_drain`;
+- the amplifier: `LINEOUT volume` = 27, `LINEOUT Switch`, `SPK Switch` — in `hal_ao_start` / `hal_ao_stop`
+  (`hal_ao_stop` without `start` simply turns the amplifier off);
+- the AEC reference: open and prepare `hw:1,0` for the duration of output (`ref_open`) — in `hal_ao_start`;
+- the amplifier guard: MPP at capture start and the stock ALSA hook leave `SPK Switch` on; the old copy
+  checked and turned it off once a second. The contract has no such call — turn it off in `hal_ai_start` after starting
+  capture, or by a timer of its own in the HAL;
+- paths: `SPK_SOUNDS := /media/custom/sounds`, `SPK_VOICE_DIRS := /usr/bin/VoiceGeneral /usr/bin/VoiceEN` in `board.mk`.

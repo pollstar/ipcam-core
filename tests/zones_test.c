@@ -1,7 +1,7 @@
 /*
- * zones_test.c — zones.c на ПК: попадает ли человек в зону по рамке NPU. Запуск — make check-zones.
+ * zones_test.c — zones.c on a PC: whether a person falls into a zone by the NPU box. Run — make check-zones.
  *
- * Главный случай — рамка обрезана нижним краем кадра (нижняя сторона ровно 1.0), а зона нарисована до самого низа.
+ * The main case — the box is clipped by the bottom edge of the frame (bottom side exactly 1.0) and the zone is drawn to the very bottom.
  */
 #include "../src/core/zones.c"
 
@@ -12,7 +12,7 @@ void vrec_zone_seen(int src) { (void)src; }
 
 static int fails, checks;
 
-/* Прямоугольная зона x0..x1, y0..y1; рамка r — в зоне ли человек. */
+/* Rectangular zone x0..x1, y0..y1; box r — whether the person is in the zone. */
 static void box(const char *what, float x0, float y0, float x1, float y1, float a, float b, float c, float d, int want)
 {
     const float r[1][4] = { { a, b, c, d } }, x[4] = { x0, x1, x1, x0 }, y[4] = { y0, y0, y1, y1 };

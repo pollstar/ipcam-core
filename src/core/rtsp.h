@@ -1,14 +1,14 @@
 /*
- * RTSP-сервер для vrec на live555 (ROADMAP_SD 5.4, 5.9): один сервер, по потоку H.264 на каждый
- * конвейер, rtsp://<ip>:<port>/<path>. live555 крутится в своём потоке и читает кадры из кольца кадров
- * конвейера (rtsp_ring), потоки кодеров сообщают о новом кадре через rtsp_frame(). Своей копии кадров у RTSP нет,
- * кроме одного кадра в работе.
+ * RTSP server for vrec on live555 (ROADMAP_SD 5.4, 5.9): one server, an H.264 stream for each
+ * pipeline, rtsp://<ip>:<port>/<path>. live555 runs in its own thread and reads frames from the pipeline
+ * frame ring (rtsp_ring), encoder threads report a new frame via rtsp_frame(). RTSP has no copy of frames of its own,
+ * except one frame in work.
  *
- * Звук (ROADMAP_SD 5.20): rtsp_audio() до rtsp_add() — у каждого потока появляется вторая подсессия с тем же
- * звуком (микрофон один), пакеты отдаёт поток звука через rtsp_push_audio().
+ * Audio (ROADMAP_SD 5.20): rtsp_audio() before rtsp_add() — each stream gets a second subsession with the same
+ * audio (there is one microphone), packets are provided by the audio thread via rtsp_push_audio().
  *
- * Порядок: rtsp_start() → [rtsp_audio()] → rtsp_add() на каждый поток → rtsp_run(). После rtsp_run() потоки не добавляются
- * (live555 однопоточный). rtsp_ring/rtsp_frame/need_idr/clients можно звать из разных потоков, каждый — со своим id.
+ * Order: rtsp_start() → [rtsp_audio()] → rtsp_add() for each stream → rtsp_run(). After rtsp_run() no streams are added
+ * (live555 is single-threaded). rtsp_ring/rtsp_frame/need_idr/clients may be called from different threads, each with its own id.
  */
 #ifndef VREC_RTSP_H
 #define VREC_RTSP_H
@@ -17,7 +17,7 @@
 
 #include "core/board.h"
 
-#if !FEAT_RTSP                          /* live555 в сборке нет: потока не будет, вызовы ничего не делают */
+#if !FEAT_RTSP                          /* live555 is not in the build: there will be no thread, the calls do nothing */
 struct ring;
 static inline int rtsp_start(int port, const char *auth) { (void)port; (void)auth; return -1; }
 static inline int rtsp_add(const char *path, const uint8_t *hdr, unsigned len, unsigned kbps)
@@ -39,38 +39,38 @@ extern "C" {
 
 #define RTSP_MAX_STREAMS 2
 
-/* auth — "user:password" или NULL/"" (без авторизации). Возвращает 0 или -1 (порт занят и т.п.). */
+/* auth — "user:password" or NULL/"" (no authorization). Returns 0 or -1 (port busy etc.). */
 int rtsp_start(int port, const char *auth);
 
-/* hdr — SPS+PPS кодера в Annex-B (hal_venc_header), нужен для SDP.
- * Возвращает id потока (0, 1, ...) или -1 (нет SPS/PPS, путь занят). */
+/* hdr — encoder SPS+PPS in Annex-B (hal_venc_header), needed for SDP.
+ * Returns the stream id (0, 1, ...) or -1 (no SPS/PPS, path taken). */
 int rtsp_add(const char *path, const uint8_t *hdr, unsigned hdr_len, unsigned kbps);
 
-/* Звук во всех потоках, добавленных после этого вызова. codec: 1 — AAC-LC (пакеты с ADTS, как отдаёт AENC),
- * 2 — G.711 A-law; rate — Гц. 0 или -1. */
+/* Audio in all streams added after this call. codec: 1 — AAC-LC (packets with ADTS, as AENC gives them),
+ * 2 — G.711 A-law; rate — Hz. 0 or -1. */
 int rtsp_audio(int codec, unsigned rate);
 
-/* Пакет кодера звука (AAC — с заголовком ADTS), pts — мкс от MPP (те же часы, что у видео). Во все потоки. */
+/* Audio encoder packet (AAC — with ADTS header), pts — us from MPP (same clock as video). To all streams. */
 void rtsp_push_audio(const uint8_t *p, unsigned len, uint64_t pts_us);
 
-/* Число клиентов, слушающих звук (по всем потокам). */
+/* Number of clients listening to audio (over all streams). */
 int rtsp_audio_clients(void);
 
-/* Запустить поток live555. 0 или -1. */
+/* Start the live555 thread. 0 or -1. */
 int rtsp_run(void);
 
-/* Кольцо кадров конвейера (ring.c), из которого поток читает видео; NULL — убрать (перед ring_free: после
- * возврата поток live555 старое кольцо уже не трогает). Зовёт поток кодера. id < 0 — пропуск. */
+/* Pipeline frame ring (ring.c) the stream reads video from; NULL — remove (before ring_free: after
+ * return the live555 thread no longer touches the old ring). Called by the encoder thread. id < 0 — skip. */
 struct ring;
 void rtsp_ring(int id, struct ring *r);
 
-/* В кольцо положен кадр с этим PTS (мкс от MPP): привязать время и разбудить поток live555. id < 0 — пропуск. */
+/* A frame with this PTS (us from MPP) was put into the ring: anchor the time and wake the live555 thread. id < 0 — skip. */
 void rtsp_frame(int id, uint64_t pts_us);
 
-/* 1, если новому клиенту потока нужен ключевой кадр (флаг сбрасывается). */
+/* 1 if a new client of the stream needs a keyframe (the flag is cleared). */
 int rtsp_need_idr(int id);
 
-/* Число клиентов, которым сейчас идёт поток. */
+/* Number of clients currently receiving the stream. */
 int rtsp_clients(int id);
 
 void rtsp_stop(void);

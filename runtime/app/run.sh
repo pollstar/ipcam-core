@@ -1,26 +1,26 @@
 #!/bin/sh
-# run.sh start|stop|restart|status — запуск приложения камеры с перезапуском после падения.
+# run.sh start|stop|restart|status — starts the camera application and restarts it after a crash.
 #
-# Платформы не знает: что запускать и откуда — в app.conf рядом с этим файлом.
-# Каталог определяется по пути самого скрипта, поэтому работает и с SD (/mnt/sdcard/custom/app),
-# и из любого другого места; переопределить — переменной APP_DIR в окружении.
+# It does not know the platform: what to run and from where is in app.conf next to this file.
+# The directory is derived from the path of the script itself, so it works from SD (/mnt/sdcard/custom/app)
+# and from any other place; override with the APP_DIR environment variable.
 #
-#   run.sh start | stop | restart     управление
-#   run.sh status                     "running, pid N" и код 0, иначе код 1
-#   run.sh supervise                  внутреннее: сам надзиратель (вызывается из start)
+#   run.sh start | stop | restart     control
+#   run.sh status                     "running, pid N" and code 0, otherwise code 1
+#   run.sh supervise                  internal: the supervisor itself (called from start)
 #
-# По SSH: sh /mnt/sdcard/custom/app/run.sh restart
-# Вывод приложения — $LOG (по умолчанию /tmp/app.log); при каждом старте прошлый лог
-# переносится в $LOG.1.
+# Over SSH: sh /mnt/sdcard/custom/app/run.sh restart
+# Application output goes to $LOG (default /tmp/app.log); at each start the previous log
+# is moved to $LOG.1.
 #
-# Перезапуск после падения: приложение запускает надзиратель (run.sh supervise, pid в
-# /tmp/app.sup.pid). Завершилось с ненулевым кодом или по сигналу (OOM, kill -9) — через
-# RESTART_DELAY с запускается снова; больше RESTART_MAX падений подряд — больше не
-# запускается (в лог и syslog). Подряд — пока приложение работает меньше RESTART_RESET с.
-# Код 0 (штатный выход) — не перезапускается.
+# Restart after a crash: the application is started by the supervisor (run.sh supervise, pid in
+# /tmp/app.sup.pid). If it exited with a non-zero code or by a signal (OOM, kill -9), after
+# RESTART_DELAY s it is started again; after more than RESTART_MAX crashes in a row it is no longer
+# started (reported to the log and syslog). In a row — while the application runs for less than RESTART_RESET s.
+# Code 0 (normal exit) — not restarted.
 #
-# /tmp/app.want лежит, пока приложение должно работать: ставит start, убирают stop и штатный выход.
-# Надзиратель сдался — файл остаётся: по нему сторож платы отличает аварию от остановки руками.
+# /tmp/app.want exists while the application is supposed to run: start creates it, stop and a normal exit remove it.
+# If the supervisor gave up, the file stays: by it the board watchdog tells a failure from a manual stop.
 DIR=${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PID=${APP_PID:-/tmp/app.pid}
 SUP=${APP_SUP:-/tmp/app.sup.pid}
@@ -33,15 +33,15 @@ if [ -f "$DIR/app.conf" ]; then
     tr -d '\r' < "$DIR/app.conf" > /tmp/app.conf && . /tmp/app.conf
 fi
 
-# Часовой пояс — из etc/net.conf: по нему называются файлы записей. Из окружения его брать нельзя: по SSH без
-# ~/.profile TZ нет, и приложение писало бы имена в UTC. Нет строки TZ= — остаётся то, что в окружении.
+# Time zone comes from etc/net.conf: recording files are named by it. It cannot be taken from the environment: over SSH without
+# ~/.profile there is no TZ, and the application would write names in UTC. No TZ= line — the environment value stays.
 NETCONF=${NETCONF:-$DIR/../etc/net.conf}
 if [ -f "$NETCONF" ]; then
     _tz=$(tr -d '\r"'"'" < "$NETCONF" | sed -n 's/^TZ=\([^ #]*\).*/\1/p' | tail -n1)
     [ -n "$_tz" ] && export TZ="$_tz"
 fi
 
-log() {     # в stdout (SSH или лог запуска), в syslog и, если запущен не из терминала, в UART
+log() {     # to stdout (SSH or the startup log), to syslog and, if not started from a terminal, to UART
     logger -t app.run "$*"
     echo "[app.run $(cut -d' ' -f1 /proc/uptime)] $*"
     [ -t 1 ] || echo "[app.run $(cut -d' ' -f1 /proc/uptime)] $*" > /dev/console
@@ -59,21 +59,21 @@ uptime_s() {
     cut -d. -f1 /proc/uptime
 }
 
-# Надзиратель: запускает приложение и ждёт его. Работает в фоне (setsid), вывод — в никуда,
-# сообщения — log().
+# Supervisor: starts the application and waits for it. Runs in the background (setsid), output goes nowhere,
+# messages — log().
 supervise() {
     echo $$ > $SUP
     fails=0
     while :; do
         [ -f $LOG ] && mv $LOG $LOG.1
         t0=$(uptime_s)
-        # sh -c + exec: у приложения свой pid, вывод в $LOG, LD_LIBRARY_PATH только ему.
+        # sh -c + exec: the application has its own pid, output to $LOG, LD_LIBRARY_PATH for it only.
         LD_LIBRARY_PATH=$LIBS sh -c 'exec "$0" "$@" >> '"$LOG"' 2>&1' "$APP" $ARGS < /dev/null &
         echo $! > $PID
-        # Нехватка непрерывного куска памяти при запуске процесса (обычно cgi-bin/api) — ядро
-        # убивает самый большой процесс, то есть приложение: видео пропадает. С -500 оно остаётся
-        # последним в очереди, пока не займёт больше половины RAM (тогда виновато оно само).
-        # Первым в очереди стоит api (+500 у себя).
+        # When a contiguous chunk of memory is lacking at process start (usually cgi-bin/api), the kernel
+        # kills the biggest process, that is, the application: video disappears. With -500 it stays
+        # last in line until it takes more than half of RAM (then it is itself to blame).
+        # First in line is api (+500 on its side).
         echo -500 > /proc/$!/oom_score_adj 2>/dev/null
         wait $!
         rc=$?
@@ -105,17 +105,17 @@ start() {
         log "$APP not found"
         return 1
     fi
-    if sup_running; then                # ждёт паузу между перезапусками — перезапустить сразу
+    if sup_running; then                # waiting out the pause between restarts — restart right away
         kill "$(cat $SUP)" 2>/dev/null
     fi
     rm -f $PID
     : > $WANT
-    # Ненужные модули ядра (RMMOD в app.conf) — до приложения, пока видео никто не держит.
+    # Unneeded kernel modules (RMMOD in app.conf) — before the application, while nobody holds the video.
     for m in $RMMOD; do
         [ -d /sys/module/$m ] || continue
         if rmmod $m 2>/dev/null; then log "rmmod $m"; else log "rmmod $m failed"; fi
     done
-    # Надзиратель в своей сессии, без терминала: переживает выход из SSH и CGI.
+    # The supervisor is in its own session, without a terminal: survives leaving SSH and CGI.
     setsid sh "$0" supervise < /dev/null > /dev/null 2>&1 &
     i=0
     while ! running && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
@@ -130,7 +130,7 @@ start() {
 
 stop() {
     rm -f $WANT
-    # Сначала надзиратель, иначе он запустит приложение заново.
+    # The supervisor first, otherwise it would start the application again.
     if sup_running; then
         kill "$(cat $SUP)" 2>/dev/null
         rm -f $SUP

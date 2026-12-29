@@ -1,4 +1,4 @@
-/* Лог приложения: одна функция на все модули, C и C++ (rtsp.cpp). Определена в util.c. */
+/* Application log: one function for all modules, C and C++ (rtsp.cpp). Defined in util.c. */
 #ifndef IPCAM_LOG_H
 #define IPCAM_LOG_H
 
@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* Строка "[<метка> <время>] <текст>\n" одной записью в stderr. */
+/* A line "[<tag> <time>] <text>\n" as a single write to stderr. */
 void vmsg(const char *tag, const char *fmt, va_list ap);
 
 #ifdef __cplusplus

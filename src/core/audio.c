@@ -1,34 +1,34 @@
 /*
- * audio.c — звук с микрофона (ROADMAP_SD 5.20): PCM от hal_ai_* → глушение, АРУ, уровень → кодер → RTSP, WebRTC,
- * файлы записи.
+ * audio.c — sound from the microphone (ROADMAP_SD 5.20): PCM from hal_ai_* → muting, AGC, level → encoder → RTSP, WebRTC,
+ * recording files.
  *
- * Железо — только через hal/hal_audio.h: плата отдаёт кадры S16 моно с метками времени. Подавление эха, шума и
- * фильтр низких частот — её дело (aec, ans в struct hal_audio_cfg), остальное одинаково у всех плат и лежит здесь.
- * Кодер тоже здесь: AAC-LC — vo-aacenc (целочисленный, tools/build_aacenc.sh), G.711 A-law — свой.
- * aac — пакеты по 1024 отсчёта с заголовком ADTS: без переупаковки идут в MPEG-TS (stream_type 0x0F) и файл .aac.
- * g711a — PCMA, только 8 кГц. В WebRTC звук уходит из PCM, от кодека не зависит.
+ * Hardware — only through hal/hal_audio.h: the board gives S16 mono frames with timestamps. Echo and noise cancellation and
+ * the low-pass filter are its business (aec, ans in struct hal_audio_cfg), the rest is the same on all boards and lives here.
+ * The encoder is here too: AAC-LC is vo-aacenc (fixed-point, tools/build_aacenc.sh), G.711 A-law is own.
+ * aac — packets of 1024 samples with an ADTS header: go into MPEG-TS (stream_type 0x0F) and an .aac file without repacking.
+ * g711a — PCMA, 8 kHz only. Sound goes to WebRTC from PCM and does not depend on the codec.
  *
- * Часы. Метки кадров — от тех же часов, что у видео (hal_audio.h), и в поток и файлы идут без пересчёта. У Fullhan
- * это не CLOCK_MONOTONIC, а окна глушения заданы в нём, поэтому сдвиг часов меряется по приходу кадров (clock_track).
+ * Clocks. Frame timestamps are from the same clock as video (hal_audio.h) and go into the stream and files without conversion. On Fullhan
+ * that is not CLOCK_MONOTONIC, while mute windows are set in it, so the clock offset is measured from frame arrival (clock_track).
  *
- * Запись в файлы (audio_record=1, только aac и .ts): последние RING_SEC_MIN с и не меньше, чем может понадобиться
- * файлу события (vrec_preroll_sec), пакеты лежат в кольцевом буфере. Файл (mux.c) после каждого кадра видео забирает
- * из буфера всё не позже PTS этого кадра (audio_rec_drain), у каждого файла свой курсор. Включение и выключение на
- * ходу действует с нового файла: состав потоков в PMT файла не меняется.
+ * Recording to files (audio_record=1, aac and .ts only): the last RING_SEC_MIN s, and no less than an event
+ * file may need (vrec_preroll_sec), packets are kept in a ring buffer. After each video frame a file (mux.c) takes
+ * from the buffer everything no later than the PTS of that frame (audio_rec_drain), each file has its own cursor. Turning on and off on
+ * the fly takes effect from a new file: the set of streams in a file's PMT does not change.
  *
- * Уровень — в /tmp/vrec.level (JSON, 4 раза в секунду, через временный файл): RMS и пик за последние 250 мс
- * в dBFS, обрезанные отсчёты за всё время. Настройки на ходу — строки "ключ=значение" в /tmp/vrec.audio
- * (mic_gain, audio_record, audio_live, agc и agc_*): поток проверяет файл 4 раза в секунду, применяет и удаляет.
+ * The level is in /tmp/vrec.level (JSON, 4 times a second, via a temporary file): RMS and peak over the last 250 ms
+ * in dBFS, clipped samples for all time. On-the-fly settings are "key=value" lines in /tmp/vrec.audio
+ * (mic_gain, audio_record, audio_live, agc and agc_*): the thread checks the file 4 times a second, applies and deletes it.
  *
- * Глушение (audio_mute): щелчок соленоида IR-cut громче голоса, а без AEC глушится и разговор через динамик. Отсчёты
- * окна обнуляются с линейным спадом и подъёмом по MUTE_RAMP_US до уровня, кодера и WebRTC.
+ * Muting (audio_mute): the click of the IR-cut solenoid is louder than a voice, and without AEC the talk through the speaker is muted too. Window
+ * samples are zeroed with a linear fall and rise over MUTE_RAMP_US before the level, the encoder and WebRTC.
  *
- * АРУ (agc=1): своя, цифровая, после глушения. На кадр: уровень входа (RMS) → нужное усиление = agc_target −
- * max(уровень, agc_noise_floor), в пределах −12…agc_max_gain дБ; убавляется сразу, прибавляется не быстрее
- * agc_speed дБ/с; ограничитель — пик кадра после усиления не выше −1 dBFS. Усиление меняется плавно по кадру.
- * Обрезанные отсчёты считаются на входе (до АРУ): это перегрузка АЦП, её лечит mic_gain.
+ * AGC (agc=1): own, digital, after muting. Per frame: input level (RMS) → required gain = agc_target −
+ * max(level, agc_noise_floor), within −12…agc_max_gain dB; decreased at once, increased no faster than
+ * agc_speed dB/s; the limiter keeps the frame peak after gain no higher than −1 dBFS. Gain changes smoothly across the frame.
+ * Clipped samples are counted at the input (before AGC): that is ADC overload, cured by mic_gain.
  *
- * audio_dump=<файл> — проверка: все пакеты подряд в файл.
+ * audio_dump=<file> — a check: all packets one after another into a file.
  */
 #define LOG_TAG "audio"
 #include <errno.h>
@@ -49,30 +49,30 @@
 #include "webrtc.h"
 
 #define MIC_GAIN_MAX 31
-/* Включение входа даёт щелчок до 0 dBFS: у V851SE в первые ~0.1 с, у ST426 в первом кадре. Кадры первых
- * START_SKIP_US от первой метки никуда не идут. */
+/* Turning the input on gives a click up to 0 dBFS: on V851SE in the first ~0.1 s, on ST426 in the first frame. Frames of the first
+ * START_SKIP_US from the first timestamp go nowhere. */
 #define START_SKIP_US 250000ULL
 #define LEVEL_FILE "/tmp/vrec.level"
 #define AUDIO_CMD "/tmp/vrec.audio"
-#define LEVEL_PERIOD 0.25               /* с: окно уровня и период файла уровня */
-#define MUTE_RAMP_US 10000ULL           /* плавный спад и подъём громкости вокруг окна глушения */
-#define RING_SEC_MIN 16                 /* буфер записи, с: не меньше; больше — под предзапись */
+#define LEVEL_PERIOD 0.25               /* s: level window and level file period */
+#define MUTE_RAMP_US 10000ULL           /* smooth volume fall and rise around the mute window */
+#define RING_SEC_MIN 16                 /* recording buffer, s: no less than this; more for pre-recording */
 #define RING_SEC_MAX 60
-#define RING_MAX 776                    /* байт на пакет: кадр AAC моно до 768 + ADTS 7 */
-#define AAC_FRAME 1024                  /* отсчётов в пакете AAC */
-/* Задержка кодера: на столько отсчётов декодированный звук отстаёт от входного (мерит tests/audio_test.c). Метка
- * пакета сдвигается на неё назад, иначе звук отставал бы от картинки. */
+#define RING_MAX 776                    /* bytes per packet: mono AAC frame up to 768 + ADTS 7 */
+#define AAC_FRAME 1024                  /* samples in an AAC packet */
+/* Encoder delay: decoded sound lags the input by this many samples (measured by tests/audio_test.c). The packet
+ * timestamp is shifted back by it, otherwise sound would lag the picture. */
 #define AAC_DELAY 1600
-#define PCM_MAX 2048                    /* отсчётов за раз; кадр HAL длиннее режется на части */
+#define PCM_MAX 2048                    /* samples at a time; a longer HAL frame is cut into parts */
 
-/* Кольцевой буфер звука для записи. seq пакета — номер с 1; слот — seq % slots. */
+/* Ring buffer of audio for recording. A packet's seq is its number starting from 1; slot — seq % slots. */
 static struct {
     pthread_mutex_t mtx;
     uint8_t (*data)[RING_MAX];
     unsigned *len;
     unsigned long long *pts;
     unsigned slots;
-    unsigned long long seq;             /* последний положенный */
+    unsigned long long seq;             /* last one put in */
 } ring = { .mtx = PTHREAD_MUTEX_INITIALIZER };
 
 static struct audio_cfg ac;
@@ -81,37 +81,37 @@ static volatile int th_stop;
 static pthread_t th;
 static FILE *dump;
 
-/* Кодер AAC. Всё, кроме создания и удаления, — только поток звука. */
+/* AAC encoder. Everything except creation and deletion is for the audio thread only. */
 static struct {
     VO_AUDIO_CODECAPI api;
     VO_HANDLE h;
     int16_t in[AAC_FRAME];
     unsigned fill;
-    unsigned long long pts;             /* метка первого отсчёта в in */
+    unsigned long long pts;             /* timestamp of the first sample in in */
 } aac;
 
-/* АРУ: текущее усиление, дБ (только поток звука; для статуса — под mtx в st.agc_db). */
+/* AGC: current gain, dB (audio thread only; for status — under mtx in st.agc_db). */
 static double agc_db;
 
-/* Часы кадров минус CLOCK_MONOTONIC, мкс (только поток звука). */
+/* Frame clock minus CLOCK_MONOTONIC, us (audio thread only). */
 static long long clk_off;
 static int clk_ok;
 
-/* Окно глушения, мкс CLOCK_MONOTONIC; 0, 0 — нет. Под mtx. */
+/* Mute window, us CLOCK_MONOTONIC; 0, 0 — none. Under mtx. */
 static unsigned long long mute_from, mute_to;
 static unsigned long muted_frames;
 
-/* Для /tmp/vrec.json, лога и /tmp/vrec.level, под mtx. */
+/* For /tmp/vrec.json, the log and /tmp/vrec.level, under mtx. */
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     const char *state;                  /* off, starting, running, error */
-    int mic_gain;                       /* сейчас */
-    unsigned long packets, frames, skipped, send_err;   /* send_err — сбои захвата и кодера */
+    int mic_gain;                       /* now */
+    unsigned long packets, frames, skipped, send_err;   /* send_err — capture and encoder failures */
     unsigned long long bytes, clipped;
-    unsigned long long pts0, pts;       /* метка первого и последнего пакета, мкс */
-    double t0;                          /* now_sec() первого пакета */
-    double rms_db, peak_db;             /* последнее окно LEVEL_PERIOD, после АРУ */
-    double agc_db;                      /* усиление АРУ сейчас */
+    unsigned long long pts0, pts;       /* timestamp of the first and last packet, us */
+    double t0;                          /* now_sec() of the first packet */
+    double rms_db, peak_db;             /* last LEVEL_PERIOD window, after AGC */
+    double agc_db;                      /* AGC gain now */
 } st = { .state = "off", .rms_db = -120, .peak_db = -120 };
 
 int audio_codec_parse(const char *s)
@@ -133,7 +133,7 @@ static void count_err(void)
     pthread_mutex_unlock(&mtx);
 }
 
-/* Метка пакета звука рядом с меткой видео: так видно, от одних ли они часов. */
+/* Audio packet timestamp next to the video timestamp: this shows whether they are from the same clock. */
 static void log_pts(const char *what, unsigned long long pts)
 {
     unsigned long long v = vrec_video_pts();
@@ -152,7 +152,7 @@ static int mic_gain(int v)
     return 0;
 }
 
-/* /tmp/vrec.audio: "mic_gain=N" — применить и удалить. */
+/* /tmp/vrec.audio: "mic_gain=N" — apply and delete. */
 static void audio_command(void)
 {
     char line[64];
@@ -226,11 +226,11 @@ static double to_db(double v)
     return v > 0 ? 20 * log10(v / 32768.0) : -120;
 }
 
-/* ---------- обработка PCM ---------- */
+/* ---------- PCM processing ---------- */
 
 /*
- * Сдвиг часов кадров от CLOCK_MONOTONIC. Кадр не может прийти раньше, чем записан его последний отсчёт, а опоздать
- * может на сколько угодно, поэтому верен самый большой сдвиг. Он медленно убывает (1 мс/с): так виден и уход часов.
+ * Offset of the frame clock from CLOCK_MONOTONIC. A frame cannot arrive before its last sample is recorded, but it can
+ * be late by any amount, so the largest offset is the right one. It slowly decreases (1 ms/s): this way clock drift shows too.
  */
 static void clock_track(unsigned long long pts, unsigned ns, unsigned rate)
 {
@@ -250,7 +250,7 @@ void audio_mute(unsigned long long from_us, unsigned long long to_us)
     pthread_mutex_unlock(&mtx);
 }
 
-/* Обнулить отсчёты кадра, попавшие в окно глушения (с рампами). 1 — кадр задет. */
+/* Zero the frame samples that fall into the mute window (with ramps). 1 — the frame is affected. */
 static int mute_apply(int16_t *s, unsigned ns, unsigned long long t0, unsigned rate)
 {
     unsigned long long from, to, t;
@@ -262,10 +262,10 @@ static int mute_apply(int16_t *s, unsigned ns, unsigned long long t0, unsigned r
     to = mute_to;
     pthread_mutex_unlock(&mtx);
     if (!to || !s || t0 + (unsigned long long)ns * 1000000 / rate + MUTE_RAMP_US < from ||
-        (to < ~0ULL - MUTE_RAMP_US && t0 > to + MUTE_RAMP_US))     /* to = ~0: окно открыто, без переполнения */
+        (to < ~0ULL - MUTE_RAMP_US && t0 > to + MUTE_RAMP_US))     /* to = ~0: the window is open, without overflow */
         return 0;
     for (i = 0; i < ns; i++) {
-        unsigned long long g;           /* усиление ×MUTE_RAMP_US: 0 в окне, рампа по краям */
+        unsigned long long g;           /* gain ×MUTE_RAMP_US: 0 inside the window, ramp at the edges */
 
         t = t0 + (unsigned long long)i * 1000000 / rate;
         if (t >= from && t <= to)
@@ -282,7 +282,7 @@ static int mute_apply(int16_t *s, unsigned ns, unsigned long long t0, unsigned r
     return hit;
 }
 
-/* АРУ на кадр: s — после глушения; rms_in, peak_in — уровень входа кадра (dBFS). */
+/* AGC per frame: s — after muting; rms_in, peak_in — input level of the frame (dBFS). */
 static void agc_frame(int16_t *s, unsigned ns, double rms_in, double peak_in, double dt)
 {
     double want, from = agc_db, g0, g1;
@@ -297,16 +297,16 @@ static void agc_frame(int16_t *s, unsigned ns, double rms_in, double peak_in, do
         want = ac.agc_max_gain;
     if (want < -12)
         want = -12;
-    if (want > agc_db) {                /* прибавлять медленно */
+    if (want > agc_db) {                /* increase slowly */
         double up = ac.agc_speed * dt;
 
         agc_db = want - agc_db > up ? agc_db + up : want;
     } else {
-        agc_db = want;                  /* убавлять сразу */
+        agc_db = want;                  /* decrease at once */
     }
-    if (peak_in > -120 && peak_in + agc_db > -1)    /* ограничитель */
+    if (peak_in > -120 && peak_in + agc_db > -1)    /* limiter */
         agc_db = -1 - peak_in;
-    if (from + peak_in > -1 && peak_in > -120)      /* и начало кадра не выше −1 dBFS */
+    if (from + peak_in > -1 && peak_in > -120)      /* and the start of the frame no higher than −1 dBFS */
         from = agc_db;
     g0 = pow(10, from / 20);
     g1 = pow(10, agc_db / 20);
@@ -317,13 +317,13 @@ static void agc_frame(int16_t *s, unsigned ns, double rms_in, double peak_in, do
     }
 }
 
-/* ---------- кодер ---------- */
+/* ---------- encoder ---------- */
 
 static uint8_t alaw(int v)
 {
     int seg = 0, mask = 0xD5, m;
 
-    v >>= 4;                            /* у A-law 12 бит со знаком */
+    v >>= 4;                            /* A-law has 12 bits with sign */
     if (v < 0) {
         mask = 0x55;
         v = -v - 1;
@@ -345,7 +345,7 @@ static int aac_open(void)
     mem.Free = cmnMemFree;
     mem.Set = cmnMemSet;
     mem.Check = cmnMemCheck;
-    if (bps > ac.rate * 6) {            /* предел AAC-LC моно: 6 бит на отсчёт; больше кодер молча меняет на своё */
+    if (bps > ac.rate * 6) {            /* AAC-LC mono limit: 6 bits per sample; anything above the encoder silently replaces with its own */
         bps = ac.rate * 6;
         msg("audio: AAC at %d Hz is limited to %d kbit/s", ac.rate, bps / 1000);
     }
@@ -369,7 +369,7 @@ static void aac_close(void)
     aac.h = NULL;
 }
 
-/* Готовый пакет — всем получателям. */
+/* A ready packet — to all consumers. */
 static void packet(const uint8_t *p, unsigned len, unsigned long long pts)
 {
     static double last_log;
@@ -377,7 +377,7 @@ static void packet(const uint8_t *p, unsigned len, unsigned long long pts)
 
     if (ac.live)
         rtsp_push_audio(p, len, pts);
-    if (ring.data && len <= RING_MAX) {     /* запись: в буфер всегда, файл решает сам (audio_rec_on) */
+    if (ring.data && len <= RING_MAX) {     /* recording: always into the buffer, the file decides for itself (audio_rec_on) */
         unsigned k;
 
         pthread_mutex_lock(&ring.mtx);
@@ -459,13 +459,13 @@ static void encode(const int16_t *s, unsigned ns, unsigned long long pts)
     }
 }
 
-/* ---------- поток звука ---------- */
+/* ---------- audio thread ---------- */
 
 struct level { double sum; unsigned long n; int peak; };
 
 static void level_add(struct level *l, const int16_t *s, unsigned ns, unsigned long *clip)
 {
-    int64_t sum = 0;                    /* целые: на плате с soft-float double на каждый отсчёт дорог */
+    int64_t sum = 0;                    /* integers: on a soft-float board a double per sample is expensive */
     unsigned i;
 
     for (i = 0; i < ns; i++) {
@@ -481,7 +481,7 @@ static void level_add(struct level *l, const int16_t *s, unsigned ns, unsigned l
     l->n += ns;
 }
 
-/* Один кадр после пропуска начала. */
+/* One frame after skipping the start. */
 static void frame(int16_t *s, unsigned ns, unsigned long long pts, struct level *win)
 {
     struct level in = { 0 };
@@ -492,7 +492,7 @@ static void frame(int16_t *s, unsigned ns, unsigned long long pts, struct level 
     agc_frame(s, ns, to_db(sqrt(in.sum / ns)), to_db(in.peak), (double)ns / ac.rate);
     level_add(win, s, ns, NULL);
     if (ac.live)
-        webrtc_push_audio(s, ns, pts, ac.rate);     /* PCMA для браузера (5.20) */
+        webrtc_push_audio(s, ns, pts, ac.rate);     /* PCMA for the browser (5.20) */
     encode(s, ns, pts);
     pthread_mutex_lock(&mtx);
     st.frames++;
@@ -542,12 +542,12 @@ static void *audio_thread(void *arg)
         } else {
             if (r < 0) {
                 count_err();
-                usleep(50000);          /* сбой может вернуться сразу: не крутить процессор */
+                usleep(50000);          /* the failure may come back at once: do not spin the CPU */
             }
             if (!lost && now_sec() - ok_t > 5) {
                 msg("audio: no sound from the microphone for 5 s");
                 set_state("error");
-                first = 0;              /* вернётся — снова с пропуском щелчка */
+                first = 0;              /* when it returns, skip the click again */
                 aac.fill = 0;
                 lost = 1;
             }
@@ -596,7 +596,7 @@ int audio_start(const struct audio_cfg *c)
     ac = *c;
     unlink(AUDIO_CMD);
     if (ac.codec == AUDIO_OFF) {
-        hal_ai_stop();                  /* вход мог остаться включённым с прошлого запуска */
+        hal_ai_stop();                  /* the input may have stayed on since the previous run */
         return 0;
     }
     ac.record = ac.record && ac.codec == AUDIO_AAC;
@@ -605,7 +605,7 @@ int audio_start(const struct audio_cfg *c)
             msg("audio: AAC encoder does not take %d Hz, %d kbit/s", ac.rate, ac.kbps);
             goto fail;
         }
-        if (!ring.data)                 /* от ~200 КБ; нужен и при audio_record=0: его включают на ходу */
+        if (!ring.data)                 /* from ~200 KB; needed with audio_record=0 too: it can be turned on on the fly */
             ring_open();
     }
     if (ac.dump[0] && !(dump = fopen(ac.dump, "wb")))
@@ -699,7 +699,7 @@ void audio_json(FILE *f)
     pthread_mutex_unlock(&mtx);
 }
 
-/* Плата вычитает эхо динамика (5.21): разговор можно вести в полном дуплексе, без глушения микрофона. */
+/* The board subtracts the speaker echo (5.21): talk can be full duplex, without muting the microphone. */
 int audio_aec_on(void)
 {
     return ai_on && ac.aec;
@@ -710,8 +710,8 @@ int audio_rec_on(void)
     return ring.data && ac.record && th_on;
 }
 
-/* Звук для файла m: пакеты после m->aseq с меткой не позже upto_pts. Копируются под замком пачками,
- * пишутся без него: запись на карту может стоять, а поток пакетов ждать не должен. */
+/* Audio for file m: packets after m->aseq with a timestamp no later than upto_pts. They are copied under the lock in batches
+ * and written without it: a write to the SD card may stall, and the packet stream must not wait. */
 int audio_rec_drain(struct mux *m, uint64_t upto_pts)
 {
     uint8_t buf[8][RING_MAX];
@@ -724,10 +724,10 @@ int audio_rec_drain(struct mux *m, uint64_t upto_pts)
         int n = 0, i;
 
         pthread_mutex_lock(&ring.mtx);
-        if (m->aseq > ring.seq)         /* буфер начат заново (перезапуск звука) */
+        if (m->aseq > ring.seq)         /* the buffer was started anew (audio restart) */
             m->aseq = 0;
         if (ring.seq > ring.slots && m->aseq < ring.seq - ring.slots)
-            m->aseq = ring.seq - ring.slots;  /* отстал больше буфера: самые старые затёрты */
+            m->aseq = ring.seq - ring.slots;  /* lagged by more than the buffer: the oldest ones are overwritten */
         while (n < 8 && m->aseq < ring.seq && ring.pts[(m->aseq + 1) % ring.slots] <= upto_pts) {
             unsigned k = (m->aseq + 1) % ring.slots;
 

@@ -1,33 +1,33 @@
 /*
- * PTZ: поворот и наклон головы. Моторы — hal_ptz.h, здесь только логика.
+ * PTZ: head pan and tilt. Motors are hal_ptz.h, only the logic is here.
  *
- * HAL зовёт один поток PTZ, поэтому своей блокировки у него нет.
+ * The HAL is called by the single PTZ thread, so it has no locking of its own.
  *
- * Положение — в шагах от механического упора: pan 0 — левый, tilt 0 — нижний. Концевиков нет: при старте хоминг —
- * ход в упор с запасом (шаги отсчитываются и тогда, когда мотор стоит в упоре), затем выезд в исходное. Положение
- * хранится в /tmp/vrec.ptz.pos: после перезапуска vrec (драйвер моторов не сбрасывался) хоминга нет.
- * Перед каждым ходом файл помечается «moving»: процесс умер на ходу (kill -9, OOM, сторож 5.23) — положение
- * неизвестно, при старте хоминг. Последнее положение, где ось встала, пишется ещё и на карту (pc.last): после
- * хоминга (перезагрузка, смерть на ходу) голова едет в него. Исходное после хоминга: слот «boot» пресетов, иначе
- * последнее положение с карты, иначе середина.
- * Хоминг только этот, при старте: команды «home» нет. Моторы наводят помехи на MIPI, на ходу кадры теряются. На V851SE
- * при 25 fps захват после хоминга не восстанавливался до перезапуска (2 из 2, на 15 fps — 0 из 2, 2026-11-18), поэтому
- * там 25 fps ждёт конца хоминга (ptz_homing); на ST426 восстанавливается сам, как только мотор встал (2026-12-26).
+ * Position is in steps from the mechanical end stop: pan 0 — left, tilt 0 — bottom. No limit switches: at start there is homing —
+ * a move into the end stop with a margin (steps are counted even while the motor stands at the stop), then a move out to home. The position
+ * is kept in /tmp/vrec.ptz.pos: after a vrec restart (the motor driver was not reset) there is no homing.
+ * Before each move the file is marked "moving": the process died during a move (kill -9, OOM, watchdog 5.23) — the position
+ * is unknown, homing at start. The last position where an axis stopped is also written to the SD card (pc.last): after
+ * homing (reboot, death during a move) the head goes there. Home after homing: the "boot" preset slot, otherwise
+ * the last position from the SD card, otherwise the middle.
+ * This is the only homing, at start: there is no "home" command. The motors cause interference on MIPI, frames are lost during a move. On V851SE
+ * at 25 fps capture after homing did not recover until a restart (2 out of 2, at 15 fps — 0 out of 2, 2026-11-18), so
+ * there 25 fps waits for homing to end (ptz_homing); on ST426 it recovers by itself as soon as the motor stops (2026-12-26).
  *
- * Люфт (pc.pan_backlash, pc.tilt_backlash, 0 — не учитывать): после смены направления мотор сначала выбирает зазор, голова стоит.
- * Положение здесь — это положение головы, а счётчик HAL — мотора: счётчик = pos − gap, где gap — сколько шагов в «+»
- * мотор пройдёт вхолостую. Лишние шаги добавляет ax_start. Точка отсчёта — подход слева и снизу, как после
- * хоминга; в упоре pos равно люфту.
+ * Backlash (pc.pan_backlash, pc.tilt_backlash, 0 — ignore): after a change of direction the motor first takes up the slack while the head stands still.
+ * The position here is the head position, and the HAL counter is the motor's: counter = pos − gap, where gap is how many steps in "+"
+ * the motor will go idle. ax_start adds the extra steps. The reference is approaching from the left and from below, as after
+ * homing; at the end stop pos equals the backlash.
  *
- * Команда: строка в /tmp/vrec.ptz (писать во временный файл и переименовывать), поток проверяет файл раз в 20 мс:
- *   goto <pan> <tilt>      абсолютное положение в шагах, -1 — ось не трогать
- *   step <dpan> <dtilt>    относительно цели
- *   move <pan> <tilt>      -1 / 0 / 1: ехать до края, пока не придёт stop (0 — ось не трогать)
- *   stop                   остановить обе оси
- * Состояние — JSON в /tmp/vrec.ptz.json при каждом изменении и раз в 200 мс на ходу.
+ * Command: a line in /tmp/vrec.ptz (write to a temporary file and rename), the thread checks the file every 20 ms:
+ *   goto <pan> <tilt>      absolute position in steps, -1 — do not touch the axis
+ *   step <dpan> <dtilt>    relative to the target
+ *   move <pan> <tilt>      -1 / 0 / 1: move to the edge until stop comes (0 — do not touch the axis)
+ *   stop                   stop both axes
+ * State is JSON in /tmp/vrec.ptz.json on every change and every 200 ms during a move.
  *
- * Пресеты ведёт HTTP API в файле pc.presets (строки «<слот> <pan> <tilt> <zoom> <имя>» и «boot <слот>»).
- * Здесь он читается только после хоминга: есть «boot N» и слот N — ехать в него, а не в середину.
+ * Presets are kept by the HTTP API in the file pc.presets (lines "<slot> <pan> <tilt> <zoom> <name>" and "boot <slot>").
+ * Here it is read only after homing: if there is "boot N" and slot N, go there instead of the middle.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -45,46 +45,46 @@
 #define PTZ_CMD "/tmp/vrec.ptz"
 #define PTZ_JSON "/tmp/vrec.ptz.json"
 #define PTZ_POS "/tmp/vrec.ptz.pos"
-#else                                   /* tests/ptz_test.c: файлы — в текущем каталоге */
+#else                                   /* tests/ptz_test.c: files are in the current directory */
 #define PTZ_CMD "ptz.cmd"
 #define PTZ_JSON "ptz.json"
 #define PTZ_POS "ptz.pos"
 #endif
 #define POLL_US 20000
-#define HOME_EXTRA_PCT 15               /* запас хода в упор при хоминге */
-#define MARGIN 3                        /* программный предел — столько шагов не доезжать до упора */
+#define HOME_EXTRA_PCT 15               /* margin of the move into the end stop during homing */
+#define MARGIN 3                        /* software limit — stop this many steps short of the end stop */
 
 enum { PAN, TILT };
 static const char *const ax_name[2] = { "pan", "tilt" };
 
 static struct ptz_cfg pc;
 struct axis {
-    int max;                            /* полный ход между упорами, шагов */
-    int pos;                            /* положение, когда ось стоит; на ходу — начало хода */
+    int max;                            /* full travel between end stops, steps */
+    int pos;                            /* position while the axis is still; during a move — start of the move */
     int target;
-    int busy, n, plus;                  /* идёт ход головы на n шагов, plus — в сторону «+» */
-    int done;                           /* пройдено шагов мотора вместе с люфтом (на ходу — по счётчику HAL) */
-    int play;                           /* люфт, шагов */
-    int gap;                            /* не выбрано в «+»: 0 — подошли с «−», play — с «+»; на ходу — на начало хода */
-    int slack;                          /* шагов вхолостую в начале этого хода */
+    int busy, n, plus;                  /* a head move of n steps is in progress, plus — in the "+" direction */
+    int done;                           /* motor steps done including backlash (during a move — by the HAL counter) */
+    int play;                           /* backlash, steps */
+    int gap;                            /* not yet taken up in "+": 0 — approached from "−", play — from "+"; during a move — as at its start */
+    int slack;                          /* idle steps at the start of this move */
 };
 static struct {
     struct axis ax[2];
     const char *state;                  /* off, homing, moving, idle, error */
-    int homed, homing;                  /* homing: 1 — в упор, 2 — выезд в исходное */
-    int lost;                           /* сбой драйвера на ходу: положению не верить до хоминга (рестарт vrec) */
+    int homed, homing;                  /* homing: 1 — into the end stop, 2 — moving out to home */
+    int lost;                           /* driver failure during a move: do not trust the position until homing (vrec restart) */
     char error[120];
 } st = { .state = "off" };
-static pthread_mutex_t st_mtx = PTHREAD_MUTEX_INITIALIZER;     /* st: поток PTZ пишет (и сам печатает JSON), читают ptz_moving, ptz_homing, ptz_pos */
+static pthread_mutex_t st_mtx = PTHREAD_MUTEX_INITIALIZER;     /* st: written by the PTZ thread (which also prints the JSON itself), read by ptz_moving, ptz_homing, ptz_pos */
 static pthread_t th;
 static int th_on;
 static volatile int quit;
 
 static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 
-/* ---------- моторы ---------- */
+/* ---------- motors ---------- */
 
-/* Обёртка вызовов HAL: ошибка копится в hw_err и проверяется в конце прохода; hw_ops — были ли вызовы вообще. */
+/* Wrapper for HAL calls: an error accumulates in hw_err and is checked at the end of the pass; hw_ops — whether there were any calls. */
 static int hw_err, hw_ops;
 static int hw(int rc)
 {
@@ -94,7 +94,7 @@ static int hw(int rc)
     return rc;
 }
 
-/* Пройдено шагов мотора в текущем ходе оси i. */
+/* Motor steps done in the current move of axis i. */
 static int ax_done(const struct axis *a, int i)
 {
     int c, d;
@@ -107,24 +107,24 @@ static int ax_done(const struct axis *a, int i)
     return d < 0 ? 0 : d > a->n + a->slack ? a->n + a->slack : d;
 }
 
-/* Сколько из done шагов мотора прошла голова. */
+/* How many of done motor steps the head has travelled. */
 static int ax_head(const struct axis *a, int done)
 {
     return done > a->slack ? done - a->slack : 0;
 }
 
-/* ---------- оси ---------- */
+/* ---------- axes ---------- */
 
-static int lo(int i) { return st.ax[i].play + MARGIN; }    /* упор — на pos = play */
+static int lo(int i) { return st.ax[i].play + MARGIN; }    /* the end stop is at pos = play */
 static int hi(int i) { return st.ax[i].max - MARGIN; }
 
-/* Начало хода — разбудить поток OSD (ptz_wait): маски с @ должны получить запас сразу, а не через опрос (osd.c). */
+/* Start of a move — wake the OSD thread (ptz_wait): masks with @ must get the margin at once, not a poll later (osd.c). */
 static pthread_mutex_t ev_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ev_cv;
 static pthread_once_t ev_once = PTHREAD_ONCE_INIT;
 static unsigned ev_seq;
 
-static void ev_init(void)               /* монотонные часы: перевод часов назад не растягивает сон потока OSD */
+static void ev_init(void)               /* monotonic clock: setting the clock back does not stretch the OSD thread's sleep */
 {
     pthread_condattr_t a;
 
@@ -143,22 +143,22 @@ static void move_event(void)
     pthread_mutex_unlock(&ev_mtx);
 }
 
-/* Снимок для ptz_now: поток PTZ держит st_mtx весь проход (вызовы драйвера, в конце хоминга — чтение с карты), а ptz_now зовут
- * поток OSD и писатель /tmp/vrec.json под g_smtx — им ждать проход нельзя. Снимок кладётся в конце прохода
- * (now_pub, под st_mtx) и отстаёт от st не больше чем на проход. */
+/* Snapshot for ptz_now: the PTZ thread holds st_mtx for the whole pass (driver calls, at the end of homing — reading from the SD card), while ptz_now is called
+ * by the OSD thread and the /tmp/vrec.json writer under g_smtx — they cannot wait for a pass. The snapshot is stored at the end of a pass
+ * (now_pub, under st_mtx) and lags st by no more than a pass. */
 static pthread_mutex_t now_mtx = PTHREAD_MUTEX_INITIALIZER;
-static struct { int r, pan, tilt; double still_t; } now_snap = { -1, 0, 0, 0 };   /* still_t — когда голова встала */
-static int ev_pend;                     /* ax_start в этом проходе: move_event после now_pub. Только поток PTZ. */
+static struct { int r, pan, tilt; double still_t; } now_snap = { -1, 0, 0, 0 };   /* still_t — when the head stopped */
+static int ev_pend;                     /* ax_start in this pass: move_event after now_pub. PTZ thread only. */
 
 static int ax_now(int i);
 
 static void now_pub(void)
 {
-    int r = st.homing ? -2 : !st.homed || st.lost ? -1 :   /* ошибка на стоящей голове — не сбивает */
+    int r = st.homing ? -2 : !st.homed || st.lost ? -1 :   /* an error with the head still does not spoil the position */
         (st.ax[PAN].busy ? 1 : 0) | (st.ax[TILT].busy ? 2 : 0);
 
     pthread_mutex_lock(&now_mtx);
-    if (r == 0 && now_snap.r != 0)      /* встала в этом проходе: конец хода, хоминга; положение стало известно */
+    if (r == 0 && now_snap.r != 0)      /* stopped in this pass: end of a move or homing; the position became known */
         now_snap.still_t = now_sec();
     now_snap.r = r;
     now_snap.pan = ax_now(PAN);
@@ -192,12 +192,12 @@ int ptz_wait(unsigned *seq, long us)
     return woke;
 }
 
-/* Начать ход головы на delta шагов (без пределов — их проверяет вызывающий). Под st_mtx. */
+/* Start a head move of delta steps (without limits — the caller checks them). Under st_mtx. */
 static void ax_start(int i, int delta)
 {
     struct axis *a = &st.ax[i];
 
-    ev_pend = 1;                        /* разбудить — после now_pub: проснувшийся поток OSD увидит ход в снимке */
+    ev_pend = 1;                        /* wake after now_pub: the woken OSD thread will see the move in the snapshot */
     a->busy = 1;
     a->n = abs(delta);
     a->plus = delta > 0;
@@ -206,7 +206,7 @@ static void ax_start(int i, int delta)
     hw(hal_ptz_move(i, a->plus ? delta + a->slack : delta - a->slack));
 }
 
-/* Ход закончен или прерван: положение = начало ± пройдено. */
+/* Move finished or interrupted: position = start ± done. */
 static void ax_finish(int i, int done)
 {
     struct axis *a = &st.ax[i];
@@ -224,7 +224,7 @@ static int ax_now(int i)
     return a->busy ? a->pos + (a->plus ? 1 : -1) * ax_head(a, a->done) : a->pos;
 }
 
-/* Остановить ось на ходу. Под st_mtx. */
+/* Stop an axis during a move. Under st_mtx. */
 static void ax_stop(int i)
 {
     struct axis *a = &st.ax[i];
@@ -236,7 +236,7 @@ static void ax_stop(int i)
     a->target = a->pos;
 }
 
-/* ---------- состояние ---------- */
+/* ---------- state ---------- */
 
 static int file_put(const char *path, const char *text, int do_sync)
 {
@@ -256,21 +256,21 @@ static int file_put(const char *path, const char *text, int do_sync)
     return -1;
 }
 
-/* Ось встала: положение в /tmp (для перезапуска vrec) и на карту (для хоминга), если поменялось. Карта — с fsync,
- * это бывает дольше секунды: pos_save (под st_mtx) только готовит строку, пишет last_flush — уже без блокировки,
- * иначе проход (и команды, ptz_moving, ptz_pos) стоял бы за картой. Оба — только из потока PTZ. */
+/* An axis stopped: position to /tmp (for a vrec restart) and to the SD card (for homing), if it changed. The SD card — with fsync,
+ * which can take over a second: pos_save (under st_mtx) only prepares the line, last_flush writes it — already without the lock,
+ * otherwise a pass (and commands, ptz_moving, ptz_pos) would wait for the card. Both only from the PTZ thread. */
 static int last_saved[2] = { -1, -1 }, last_pend[2];
 static char last_buf[64];
 static void pos_save(void)
 {
     char buf[64];
 
-    if (st.lost) {                      /* положение под сомнением: рестарт vrec — хоминг; на карту не писать */
+    if (st.lost) {                      /* the position is in doubt: vrec restart does homing; do not write to the SD card */
         file_put(PTZ_POS, "lost\n", 0);
         return;
     }
     snprintf(buf, sizeof(buf), "%d %d %d %d\n", st.ax[PAN].pos, st.ax[TILT].pos, st.ax[PAN].max, st.ax[TILT].max);
-    if (st.ax[PAN].play || st.ax[TILT].play) {  /* с какой стороны подошли: без этого после перезапуска положение неизвестно */
+    if (st.ax[PAN].play || st.ax[TILT].play) {  /* from which side it was approached: without this the position is unknown after a restart */
         char b[96];
 
         snprintf(b, sizeof(b), "%.*s %d %d %d %d\n", (int)strcspn(buf, "\n"), buf, st.ax[PAN].gap, st.ax[TILT].gap,
@@ -288,8 +288,8 @@ static void pos_save(void)
 
 static void last_flush(void)
 {
-    if (!last_buf[0] || st.lost)        /* lost: положение под сомнением — на карту не писать (без st_mtx: пишет
-                                         * st.lost только этот поток) */
+    if (!last_buf[0] || st.lost)        /* lost: the position is in doubt — do not write to the SD card (without st_mtx: only
+                                         * this thread writes st.lost) */
         return;
     if (file_put(pc.last, last_buf, 1) == 0) {
         last_saved[PAN] = last_pend[PAN];
@@ -300,13 +300,13 @@ static void last_flush(void)
     last_buf[0] = '\0';
 }
 
-/* Ход начался: положение в /tmp станет верным только когда ось встанет. */
+/* A move started: the position in /tmp becomes correct only when the axis stops. */
 static void pos_moving(void)
 {
     file_put(PTZ_POS, "moving\n", 0);
 }
 
-/* Последнее положение с карты: 0 — есть и ход осей тот же. */
+/* Last position from the SD card: 0 — it exists and the axis travel is the same. */
 static int last_load(int *p, int *t)
 {
     int a, b, mp, mt, rc = -1;
@@ -325,7 +325,7 @@ static int last_load(int *p, int *t)
     return rc;
 }
 
-/* Сохранённое положение годится, если драйвер не сбрасывался, ход осей и люфт те же. */
+/* The saved position is valid if the driver was not reset and the axis travel and backlash are the same. */
 static int pos_load(void)
 {
     int p, t, mp, mt, n, gp = 0, gt = 0, pp = 0, pt = 0;
@@ -348,7 +348,7 @@ static int pos_load(void)
 static void ax_json(struct json *j, int i, int range_deg)
 {
     const struct axis *a = &st.ax[i];
-    int now = clampi(ax_now(i), 0, a->max);     /* в хоминге счёт идёт с запасом */
+    int now = clampi(ax_now(i), 0, a->max);     /* during homing the counting includes a margin */
 
     json_obj(j, ax_name[i]);
     json_int(j, "pos", now);
@@ -362,7 +362,7 @@ static void ax_json(struct json *j, int i, int range_deg)
     json_end(j);
 }
 
-/* 0 — файл на месте; -1 — не записан (errno), на диске прежнее состояние. */
+/* 0 — the file is in place; -1 — not written (errno), the previous state is on disk. */
 static int json_write(void)
 {
     FILE *f = fopen(PTZ_JSON ".tmp", "w");
@@ -386,7 +386,7 @@ static int json_write(void)
     return file_commit(f, PTZ_JSON ".tmp", PTZ_JSON);
 }
 
-/* Слот «boot» из файла пресетов: 0 — есть, положение в *p, *t. */
+/* "boot" slot from the presets file: 0 — present, position in *p, *t. */
 static int preset_boot(int *p, int *t)
 {
     char line[160];
@@ -411,11 +411,11 @@ static int preset_boot(int *p, int *t)
     return rc;
 }
 
-/* ---------- команды ---------- */
+/* ---------- commands ---------- */
 
-/* Сбой драйвера на первой фазе хоминга (в упоры): мог потеряться пуск или стоп хода — ось могла не дойти до упора, а счётчик
- * обнулили бы как в упоре. Фаза повторяется целиком (до HOME_RETRY раз): одиночная помеха (голова в упоре даёт помехи)
- * не теряет положение; сбой и на последней — lost. Только поток PTZ. */
+/* Driver failure in the first homing phase (into the stops): a move start or stop could have been lost — the axis may not have reached the stop, while the counter
+ * would be zeroed as if it were at the stop. The phase is repeated in full (up to HOME_RETRY times): a single glitch (a head at the stop produces interference)
+ * does not lose the position; a failure on the last one too — lost. PTZ thread only. */
 #define HOME_RETRY 2
 static int home_err, home_try;
 
@@ -427,14 +427,14 @@ static void home_begin(void)
     st.homing = 1;
     st.lost = 0;
     st.state = "homing";
-    pos_moving();                       /* убьют на хоминге — при старте снова хоминг */
+    pos_moving();                       /* if killed during homing — homing again at start */
     msg("ptz: homing: to the end stops (pan %d, tilt %d steps + %d %%)", st.ax[PAN].max, st.ax[TILT].max,
         HOME_EXTRA_PCT);
     for (i = 0; i < 2; i++) {
         ax_stop(i);
-        int n = st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100;    /* заведомо дальше любого места: до 0 — в упор */
+        int n = st.ax[i].max * (100 + HOME_EXTRA_PCT) / 100;    /* certainly farther than any place: down to 0 — into the stop */
 
-        st.ax[i].gap = st.ax[i].play;   /* люфт — в том же запасе */
+        st.ax[i].gap = st.ax[i].play;   /* backlash is within the same margin */
         st.ax[i].pos = n + st.ax[i].gap;
         hw(hal_ptz_set_pos(i, n));
         ax_start(i, -n);
@@ -446,7 +446,7 @@ static void set_target(int i, int t)
     st.ax[i].target = clampi(t, lo(i), hi(i));
 }
 
-/* Разбор строки команды. Под st_mtx. */
+/* Parsing of a command line. Under st_mtx. */
 static void command(char *line)
 {
     char op[8] = "";
@@ -463,7 +463,7 @@ static void command(char *line)
         for (i = 0; i < 2; i++)
             ax_stop(i);
     } else if (!strcmp(op, "goto") && n == 3) {
-        if (st.lost) {                  /* цель — от счётчика, которому нельзя верить: голова уехала бы не туда */
+        if (st.lost) {                  /* the target is relative to a counter that cannot be trusted: the head would go to the wrong place */
             msg("ptz: '%s' ignored: head position lost (motor driver error during a move), restart vrec to home", line);
             return;
         }
@@ -484,7 +484,7 @@ static void command(char *line)
         msg("ptz: bad command '%s'", line);
         return;
     }
-    /* новая цель по другую сторону от хода — остановить, следующий цикл поедет заново */
+    /* the new target is on the other side of the move — stop, the next cycle will start again */
     for (i = 0; i < 2; i++) {
         struct axis *x = &st.ax[i];
 
@@ -511,7 +511,7 @@ static int cmd_read(char *buf, size_t sz)
     return buf[0] != '\0';
 }
 
-/* ---------- поток ---------- */
+/* ---------- thread ---------- */
 
 static void *ptz_thread(void *arg)
 {
@@ -543,7 +543,7 @@ static void *ptz_thread(void *arg)
         st.homed = 1;
         st.state = "idle";
         msg("ptz: position from %s: pan %d, tilt %d, no homing", PTZ_POS, st.ax[PAN].pos, st.ax[TILT].pos);
-        last_load(&p, &t);                              /* что уже на карте — не переписывать зря */
+        last_load(&p, &t);                              /* what is already on the SD card — do not rewrite needlessly */
         pos_save();
     } else {
         msg("ptz: position unknown (%s), homing", fresh ? "motor driver just started" : "no valid " PTZ_POS);
@@ -565,17 +565,17 @@ static void *ptz_thread(void *arg)
 
             if (!a->busy)
                 continue;
-            if (hw(hal_ptz_moving(i))) {    /* и при ошибке: ось считается едущей, положение — ниже */
+            if (hw(hal_ptz_moving(i))) {    /* also on error: the axis is considered moving, the position — below */
                 a->done = ax_done(a, i);
                 continue;
             }
             ax_finish(i, ax_done(a, i));
             changed = 1;
         }
-        /* Ошибка висит, а голова стоит — обмена нет, и ошибка не снялась бы до следующего хода. Опрашивать драйвер раз
-         * в секунду, а если ход ждёт — в каждом проходе: прошло — ошибка снимается ниже. Ход при ошибке начинается
-         * только после удачной проверки в этом же проходе: иначе сбой стоящей головы сошёл бы за сбой на ходу
-         * (st.lost); пока драйвер не отвечает, команда ждёт. */
+        /* The error persists and the head is still — there is no exchange, and the error would not clear until the next move. Poll the driver once
+         * a second, and if a move is waiting — on every pass: if it succeeds, the error is cleared below. A move under an error starts
+         * only after a successful check in the same pass: otherwise a failure with the head still would pass for a failure during a move
+         * (st.lost); while the driver does not answer, the command waits. */
         probe_fail = 0;
         if (st.error[0] && !st.ax[PAN].busy && !st.ax[TILT].busy) {
             int wait = st.homing != 1 && (st.ax[PAN].pos != st.ax[PAN].target || st.ax[TILT].pos != st.ax[TILT].target);
@@ -584,7 +584,7 @@ static void *ptz_thread(void *arg)
                 probe_t = now_sec();
                 probe_fail = hw(hal_ptz_moving(PAN)) < 0;
             } else {
-                probe_fail = 1;         /* проверки не было: ход не начинать (его и нет — wait 0) */
+                probe_fail = 1;         /* there was no check: do not start a move (there is none anyway — wait 0) */
             }
         }
         if (st.homing == 1 && !st.ax[PAN].busy && !st.ax[TILT].busy && home_err && home_try < HOME_RETRY) {
@@ -594,7 +594,7 @@ static void *ptz_thread(void *arg)
             home_begin();
             changed = 1;
         } else if (st.homing == 1 && !st.ax[PAN].busy && !st.ax[TILT].busy) {
-            if (home_err) {             /* и последний повтор со сбоем: упорам не верить */
+            if (home_err) {             /* the last retry failed too: do not trust the stops */
                 home_err = 0;
                 st.lost = 1;
                 last_buf[0] = '\0';
@@ -603,7 +603,7 @@ static void *ptz_thread(void *arg)
                     "until homing (restart vrec)", HOME_RETRY);
                 changed = 1;
             }
-            for (i = 0; i < 2; i++) {                           /* обе оси в упоре, зазор выбран в «−» */
+            for (i = 0; i < 2; i++) {                           /* both axes at the stop, the slack is taken up in "−" */
                 st.ax[i].pos = st.ax[i].gap = st.ax[i].play;
                 hw(hal_ptz_set_pos(i, 0));
             }
@@ -631,8 +631,8 @@ static void *ptz_thread(void *arg)
                 st.state = "moving";
         } else if (strcmp(st.state, "idle") &&
                    !(st.homing && (st.ax[PAN].pos != st.ax[PAN].target || st.ax[TILT].pos != st.ax[TILT].target))) {
-            /* хоминг кончен, только когда доехал до цели: вторая фаза могла не начаться (ошибка драйвера, проверки в этом
-             * проходе не было) — она начнётся на следующем, это ещё хоминг */
+            /* homing is over only when the target is reached: the second phase might not have started (driver error, no check in this
+             * pass) — it will start in the next one, this is still homing */
             if (st.homing)
                 msg("ptz: homing done: pan %d, tilt %d", st.ax[PAN].pos, st.ax[TILT].pos);
             st.homing = 0;
@@ -641,22 +641,22 @@ static void *ptz_thread(void *arg)
             pos_save();
             changed = 1;
         }
-        /* Сбой обмена, пока ось ехала (или её стартовали, останавливали) — и в хоминге тоже: пройденные шаги или
-         * «стоп» могли потеряться — положению не верить до следующего хоминга (первая фаза хоминга — повтор, выше). Маски с @ закрывают весь кадр (osd.c),
-         * зоны с пресетом и сдвигом не работают (ptz_pos), файл положения — «lost»: рестарт vrec сделает хоминг (больше
-         * HOME_RETRY повторов в упоры не делаем: при сломанном драйвере голова билась бы в упоры без конца). Сбой при стоящей голове
-         * положения не трогает. */
+        /* Exchange failure while an axis was moving (or being started or stopped) — during homing too: the steps done or
+         * a "stop" could have been lost — do not trust the position until the next homing (the first homing phase is repeated, above). Masks with @ cover the whole frame (osd.c),
+         * zones with a preset and shift do not work (ptz_pos), the position file says "lost": a vrec restart will do homing (we do not make more than
+         * HOME_RETRY retries into the stops: with a broken driver the head would bang into the stops endlessly). A failure with the head still
+         * does not affect the position. */
         if (hw_err && st.homing == 1) {
-            home_err = 1;               /* первая фаза: повтор по её концу (выше), не lost */
+            home_err = 1;               /* first phase: retried at its end (above), not lost */
         } else if (hw_err && !st.lost && (st.homing || busy0 || st.ax[PAN].busy || st.ax[TILT].busy)) {
             st.lost = 1;
-            last_buf[0] = '\0';            /* ось могла встать в этом же проходе: её положение — не на карту */
+            last_buf[0] = '\0';            /* an axis may have stopped in this same pass: do not put its position on the SD card */
             pos_save();
             msg("ptz: motor driver error during a move: head position is not trusted until homing (restart vrec)");
             changed = 1;
         }
-        /* В поле — текущая ошибка; в логе — появление, смена и восстановление, но не чаще раза в 10 с (сбои
-         * помехами идут сериями): между сообщениями — счёт. Нынешнее состояние — всегда в vrec.ptz.json. */
+        /* The field holds the current error; the log gets appearance, change and recovery, but no more than once in 10 s (failures
+         * from interference come in bursts): a count between messages. The current state is always in vrec.ptz.json. */
         if (hw_err) {
             char e[sizeof(st.error)];
 
@@ -671,7 +671,7 @@ static void *ptz_thread(void *arg)
                 }
                 changed = 1;
             }
-        } else if (hw_ops && st.error[0]) {    /* обмен снова проходит: давний сбой не висит до перезапуска */
+        } else if (hw_ops && st.error[0]) {    /* the exchange works again: an old failure does not hang around until restart */
             if (msg_due(&hw_log, 10)) {
                 msg("ptz: motors work again (was: %s)%s", st.error,
                     hw_quiet ? " (more errors and recoveries since the last message)" : "");
@@ -682,7 +682,7 @@ static void *ptz_thread(void *arg)
             st.error[0] = '\0';
             changed = 1;
         }
-        if (hw_quiet && msg_due(&hw_log, 10)) {   /* смены без сообщения — дописать нынешнее состояние */
+        if (hw_quiet && msg_due(&hw_log, 10)) {   /* changes without a message — add the current state */
             if (st.error[0])
                 msg("ptz: %s (%d driver changes since the last message)", st.error, hw_quiet);
             else
@@ -692,31 +692,31 @@ static void *ptz_thread(void *arg)
         if (changed || ((st.ax[PAN].busy || st.ax[TILT].busy) && now_sec() - last_json >= 0.2)) {
             if (json_write() == 0) {
                 changed = 0;
-            } else if (msg_due(&wr_log, 10)) {      /* changed остаётся: следующий проход запишет снова */
+            } else if (msg_due(&wr_log, 10)) {      /* changed stays: the next pass will write again */
                 msg("ptz: cannot write %s (through .tmp): %s", PTZ_JSON, strerror(errno));
             }
             last_json = now_sec();
         }
         now_pub();
         pthread_mutex_unlock(&st_mtx);
-        last_flush();                   /* карта — без блокировок */
+        last_flush();                   /* SD card — without locks */
         usleep(POLL_US);
     }
 
-    /* выход: остановить моторы, положение сохранить */
+    /* exit: stop the motors, save the position */
     pthread_mutex_lock(&st_mtx);
     busy0 = st.ax[PAN].busy || st.ax[TILT].busy;
     hw_err = 0;
     for (i = 0; i < 2; i++)
         ax_stop(i);
-    if (hw_err && busy0 && !st.lost) {     /* сбой при остановке на ходу: пройденное могло потеряться — как на ходу */
+    if (hw_err && busy0 && !st.lost) {     /* failure while stopping during a move: the steps done could have been lost — same as during a move */
         st.lost = 1;
         last_buf[0] = '\0';
         msg("ptz: motor driver error while stopping a move: head position is not trusted, next start homes");
     }
     hal_ptz_deinit();
     if (st.homing)
-        unlink(PTZ_POS);                /* хоминг не закончен — положение неизвестно */
+        unlink(PTZ_POS);                /* homing not finished — position unknown */
     else
         pos_save();
     st.state = "off";
@@ -727,7 +727,7 @@ static void *ptz_thread(void *arg)
     return NULL;
 }
 
-/* Идёт ли ход или хоминг: детектор движения (подсветка, 5.30) в это время кадр не судит. */
+/* Whether a move or homing is in progress: the motion detector (illumination, 5.30) does not judge the frame at this time. */
 int ptz_moving(void)
 {
     int m;
@@ -748,8 +748,8 @@ int ptz_homing(void)
     return h;
 }
 
-/* Голова стоит в известном положении (зоны с пресетом, zones.c). Сбой драйвера на ходу (st.lost) — положение неизвестно;
- * сбой при стоящей голове (st.error) положения не сбивает. */
+/* The head stands at a known position (zones with a preset, zones.c). Driver failure during a move (st.lost) — position unknown;
+ * a failure with the head still (st.error) does not spoil the position. */
 int ptz_pos(int *pan, int *tilt)
 {
     int ok;
@@ -762,16 +762,16 @@ int ptz_pos(int *pan, int *tilt)
     return ok;
 }
 
-/* Положение головы и на ходу (маски приватности за сценой, osd.c): -2 — хоминг, -1 — неизвестно (нет PTZ, хоминга
- * не было или сбой на ходу — st.lost: счётчику шагов верить нельзя), 0 — стоит, иначе биты едущих осей. Ошибка драйвера
- * на стоящей голове (st.error) положения не сбивает: ход после неудачной проверки не начнётся, а сбой
- * на ходу сразу даёт st.lost. Биты
- * едущих осей: 1 — pan, 2 — tilt; pan, tilt — шаги сейчас (на ходу — по счётчику HAL, раз в POLL_US). */
+/* Head position, also during a move (privacy masks following the scene, osd.c): -2 — homing, -1 — unknown (no PTZ, there was no
+ * homing, or a failure during a move — st.lost: the step counter cannot be trusted), 0 — still, otherwise bits of the moving axes. A driver error
+ * with the head still (st.error) does not spoil the position: a move will not start after a failed check, and a failure
+ * during a move gives st.lost at once. Bits
+ * of moving axes: 1 — pan, 2 — tilt; pan, tilt — steps now (during a move — by the HAL counter, every POLL_US). */
 int ptz_now(int *pan, int *tilt)
 {
     int r;
 
-    pthread_mutex_lock(&now_mtx);       /* снимок прохода (now_pub), не st: проход потока PTZ не ждать */
+    pthread_mutex_lock(&now_mtx);       /* the pass snapshot (now_pub), not st: do not wait for a PTZ thread pass */
     r = th_on ? now_snap.r : -1;
     *pan = now_snap.pan;
     *tilt = now_snap.tilt;
@@ -779,8 +779,8 @@ int ptz_now(int *pan, int *tilt)
     return r;
 }
 
-/* Кадр для привязки маски (npu.c, кадр редактора): с какого времени (now_sec) голова стоит; -1 — едет. Положение
- * неизвестно (нет PTZ, хоминг, lost) — 0: привязать маску всё равно нельзя, кадр нужен только смотреть. */
+/* Frame for anchoring a mask (npu.c, editor frame): since what time (now_sec) the head has been still; -1 — moving. Position
+ * unknown (no PTZ, homing, lost) — 0: a mask cannot be anchored anyway, the frame is only for viewing. */
 double ptz_still_since(void)
 {
     double t;

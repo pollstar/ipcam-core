@@ -1,4 +1,4 @@
-"""Файлы — правильный JSON без повторных ключей (jsonfilter на камере взял бы первый из них)."""
+"""Files are valid JSON without duplicate keys (jsonfilter on the camera would take the first of them)."""
 import json
 import sys
 

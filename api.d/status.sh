@@ -1,32 +1,32 @@
-# cgi-bin/api: GET status. Подключается из api (use status), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET status. Sourced from api (use status), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-# Опрашивается страницей каждые 5 с: файлы /proc и /sys читаются встроенным read, без awk, cat и grep (5.6).
+# Polled by the page every 5 s: /proc and /sys files are read with the builtin read, without awk, cat and grep (5.6).
 
-df_json() {     # df_json <точка монтирования> → {"total_mb":..,"free_mb":..} или null
+df_json() {     # df_json <mount point> → {"total_mb":..,"free_mb":..} or null
     _f=
     while read -r _ _m _; do [ "$_m" = "$1" ] && _f=1 && break; done < /proc/mounts
     [ -n "$_f" ] || { echo null; return; }
-    set -- $(df -k "$1")            # шапка — 7 слов, дальше: устройство, всего, занято, свободно, ...
+    set -- $(df -k "$1")            # the header is 7 words, then: device, total, used, free, ...
     [ $# -ge 11 ] || { echo null; return; }
     printf '{"total_mb":%d,"free_mb":%d}' $(($9 / 1024)) $((${11} / 1024))
 }
 
-dec1() {        # dec1 <целое> <делитель> → частное с одним знаком после точки (округление от нуля)
+dec1() {        # dec1 <integer> <divisor> → quotient with one decimal place (rounded away from zero)
     _n=$1 _s=
     [ "$_n" -lt 0 ] && _s=- _n=$((-_n))
     _n=$(((_n * 10 + $2 / 2) / $2))
     echo "$_s$((_n / 10)).$((_n % 10))"
 }
 
-cs() {          # cs <секунды с дробью, как в /proc/uptime> → сотые доли секунды целым
+cs() {          # cs <seconds with a fraction, as in /proc/uptime> → hundredths of a second as an integer
     _i=${1%.*} _d=00
     [ "$_i" = "$1" ] || _d=${1#*.}00
     _d=${_d:0:2}
     echo $((_i * 100 + ${_d#0}))
 }
 
-rd() {          # rd <переменная> <файл>: первая строка файла (и без перевода строки в конце) или пусто
+rd() {          # rd <variable> <file>: first line of the file (even without a trailing newline) or empty
     eval "$1="
     [ -r "$2" ] && { read -r "$1" || :; } < "$2"
 }
@@ -35,7 +35,7 @@ do_status() {
     need GET
     read up _ < /proc/uptime
     read l1 l5 l15 _ < /proc/loadavg
-    # счётчики CPU в тиках с загрузки: [занято, всего]; процент считает страница по разнице двух опросов
+    # CPU counters in ticks since boot: [busy, total]; the page computes the percentage from the difference of two polls
     read -r _ c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 _ < /proc/stat
     t=$((c1 + c2 + c3 + c4 + ${c5:-0} + ${c6:-0} + ${c7:-0} + ${c8:-0} + ${c9:-0} + ${c10:-0}))
     cpu="[$((t - c4 - ${c5:-0})),$t]"
@@ -59,7 +59,7 @@ do_status() {
     [ -n "$pid" ] && rd v $STATUS
     if [ -n "$v" ]; then
         case "$v" in
-        "{\"pid\":$pid,"*)          # возраст данных: updated — CLOCK_MONOTONIC, как /proc/uptime
+        "{\"pid\":$pid,"*)          # data age: updated is CLOCK_MONOTONIC, like /proc/uptime
             u=${v#*\"updated\":}; u=${u%%[,\}]*}
             case "$u" in ''|*[!0-9.]*) video=$v ;; *) video="${v%\}},\"age\":$(dec1 $(($(cs "$up") - $(cs "$u"))) 100)}" ;; esac ;;
         esac

@@ -1,5 +1,5 @@
-# cgi-bin/api: GET|POST light. Подключается из api (use light), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET|POST light. Sourced from api (use light), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
 light_modes='["off","ir_mono","white","white_night","white_auto"]'
 light_saved() { # light_saved "<saved json>" → "light":..,"light_night":..,...,"motion_min":..
@@ -36,7 +36,7 @@ do_light() {
     [ -n "$cmd" ] || fail 400 "need mode, daynight, white or settings (white_bright, white_sec, light_night, light_day, light_hold, motion_min)"
     lock
     changed=false
-    [ -s $TMP.set ] && conf_write       # диапазоны проверяет vrec -T
+    [ -s $TMP.set ] && conf_write       # ranges are checked by vrec -T
     applied=false
     if [ -n "$(vrec_status "$pid")" ]; then
         echo "$cmd" > $LIGHTCMD.tmp && mv -f $LIGHTCMD.tmp $LIGHTCMD && kill -USR2 "$pid" || fail 500 "cannot signal vrec"

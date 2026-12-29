@@ -1,4 +1,4 @@
-/* Декодеры выходов YOLO (YOLOv5-Lite стока и darknet yolov3), см. yolo.h. */
+/* Decoders of YOLO outputs (the stock YOLOv5-Lite and darknet yolov3), see yolo.h. */
 #include "yolo.h"
 #include "coco.h"
 
@@ -7,17 +7,17 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Кандидатов до NMS бывает несколько десятков; больше этого числа берём лучшие. */
+/* There can be several dozen candidates before NMS; above this number keep the best ones. */
 #define MAX_CAND 256
 
-/* YOLOv5: якоря по страйдам 8, 16, 32. */
+/* YOLOv5: anchors for strides 8, 16, 32. */
 static const struct { int stride; float anchor[3][2]; } v5[3] = {
     {  8, {{ 10,  13}, { 16,  30}, { 33,  23}} },
     { 16, {{ 30,  61}, { 62,  45}, { 59, 119}} },
     { 32, {{116,  90}, {156, 198}, {373, 326}} },
 };
 
-/* darknet: якоря от малых к большим; большей сетке — первые. */
+/* darknet: anchors from small to large; the larger grid gets the first ones. */
 static const float v3_tiny[6][2] = { {10, 14}, {23, 27}, {37, 58}, {81, 82}, {135, 169}, {344, 319} };
 static const float v3_full[9][2] = { {10, 13}, {16, 30}, {33, 23}, {30, 61}, {62, 45}, {59, 119},
                                      {116, 90}, {156, 198}, {373, 326} };
@@ -31,7 +31,7 @@ const char *yolo_label(const struct yolo_model *m, int cls, char *buf, size_t si
         return coco_name(cls);
     if ((!m || m->classes == 1) && cls == 0)
         return "person";
-    snprintf(buf, size, "class%d", cls);    /* в буфер вызывающего: зовут из двух потоков */
+    snprintf(buf, size, "class%d", cls);    /* into the caller's buffer: called from two threads */
     return buf;
 }
 
@@ -56,8 +56,8 @@ int yolo_model_detect(struct yolo_model *m, const struct yolo_io *in, int nin, c
             return -1;
         }
 
-    /* YOLOv5-Lite: один выход [5 + nc][строки] — fp32 (сток) или uint8/int8 с квантованием (Acuity по умолчанию
-     * квантует и выход: npu-models/acuity/convert.sh). */
+    /* YOLOv5-Lite: one output [5 + nc][rows] — fp32 (stock) or uint8/int8 with quantisation (Acuity by default
+     * quantises the output too: npu-models/acuity/convert.sh). */
     if (nout == 1 && out[0].dims >= 2 && out[0].sizes[0] > 5) {
         int rows = 0;
 
@@ -77,7 +77,7 @@ int yolo_model_detect(struct yolo_model *m, const struct yolo_io *in, int nin, c
                                                               YOLO_MAX_CLASSES), -1);
     }
 
-    /* darknet yolov3: 2 (tiny) или 3 выхода [gw][gh][3 * (5 + nc)]. */
+    /* darknet yolov3: 2 (tiny) or 3 outputs [gw][gh][3 * (5 + nc)]. */
     if (nout == 2 || nout == 3) {
         int order[YOLO_MAX_OUT], nc = -1;
 
@@ -93,7 +93,7 @@ int yolo_model_detect(struct yolo_model *m, const struct yolo_io *in, int nin, c
             nc = o->sizes[2] / 3 - 5;
             order[i] = i;
         }
-        for (int i = 0; i < nout; i++)          /* по размеру сетки, от большей к меньшей */
+        for (int i = 0; i < nout; i++)          /* by grid size, from larger to smaller */
             for (int j = i + 1; j < nout; j++)
                 if (out[order[j]].sizes[0] > out[order[i]].sizes[0]) {
                     int t = order[i];
@@ -106,7 +106,7 @@ int yolo_model_detect(struct yolo_model *m, const struct yolo_io *in, int nin, c
         m->letterbox = 1;
         m->classes = nc;
         m->nout = nout;
-        for (int i = 0; i < nout; i++) {        /* выход i — его якоря: большая сетка — малые якоря */
+        for (int i = 0; i < nout; i++) {        /* output i has its own anchors: large grid — small anchors */
             int rank = 0;
 
             for (int r = 0; r < nout; r++)
@@ -142,7 +142,7 @@ static int by_score(const void *a, const void *b)
     return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 
-/* Кандидат в список; переполнение — заменить худшего. */
+/* Candidate into the list; on overflow replace the worst. */
 static void cand_add(struct yolo_box *cand, int *n, const struct yolo_box *b)
 {
     int worst = 0;
@@ -158,7 +158,7 @@ static void cand_add(struct yolo_box *cand, int *n, const struct yolo_box *b)
         cand[worst] = *b;
 }
 
-/* Значение элемента выхода, с учётом квантования. */
+/* Value of an output element, taking quantisation into account. */
 static float val(const struct yolo_io *o, const void *d, int i)
 {
     switch (o->fmt) {
@@ -276,7 +276,7 @@ int yolo_decode_model(const struct yolo_model *m, const void *const *outs, float
     for (int i = 0; i < n && k < max; i++) {
         int keep = 1;
 
-        for (int j = 0; j < k && keep; j++)     /* NMS внутри класса: человек и рюкзак на нём — обе рамки */
+        for (int j = 0; j < k && keep; j++)     /* NMS within a class: a person and a backpack on them — both boxes */
             if (boxes[j].cls == cand[i].cls && iou(&cand[i], &boxes[j]) >= iou_thr)
                 keep = 0;
         if (keep)

@@ -1,25 +1,25 @@
-# start.sh — порядок запуска своего окружения камеры. Запускается точкой входа платы в фоне:
+# start.sh — startup order of the camera's own environment. Run in the background by the board's entry point:
 #   sh <CUSTOM>/start.sh > /tmp/custom.log 2>&1 &
-# Сама точка входа платформенная (у каждой камеры свой способ зацепиться за стоковую загрузку)
-# и в общий репозиторий не входит — см. doc/runtime.md.
+# The entry point itself is platform-specific (each camera has its own way to hook into the stock boot)
+# and is not part of the common repository — see doc/runtime.md.
 #
-# Платформы этот файл не знает. Всё, что зависит от камеры, — в двух местах:
-#   etc/net.conf        настройки (сеть, время, порты); образец — etc/net.conf.sample
-#   start.local.sh      платформенные шаги: модули ядра, разделы карты, диагностика.
-#                       Подключается через "." в двух точках: early (до сети) и late (перед
-#                       приложением) — см. local_hook ниже. Нет файла — шаги пропускаются.
+# This file does not know the platform. Everything that depends on the camera is in two places:
+#   etc/net.conf        settings (network, time, ports); sample — etc/net.conf.sample
+#   start.local.sh      platform steps: kernel modules, SD card partitions, diagnostics.
+#                       Sourced with "." at two points: early (before the network) and late (before
+#                       the application) — see local_hook below. No file — the steps are skipped.
 #
-# Служба поднимается, только если её скрипт лежит на носителе: нет svc/onvif.sh — ONVIF не
-# стартует, править здесь ничего не надо. Та же дисциплина, что у api.d (см. www/README.md).
+# A service is brought up only if its script is on the medium: no svc/onvif.sh — ONVIF does not
+# start, nothing needs editing here. The same discipline as for api.d (see www/README.md).
 #
-# stdout уходит в лог точки входа, поэтому всё дублируется в UART через /dev/console.
-# Путь к себе — только средствами шелла: ни dirname, ни cut, ни head здесь звать нельзя.
-# Этот блок выполняется ДО того, как ниже встанет свой busybox, то есть в стоковом окружении
-# камеры, а оно бывает урезано до предела: на ST426 (Fullhan) в стоковом busybox нет ни
-# dirname, ни basename, ни cut, ни tr, ни head, ни uname, ни pidof. С `dirname` переменная
-# CUSTOM молча становилась пустой, и дальше не работало ничего: свой busybox не ставился
-# (`--install: applet not found`), пользователи брались из `//etc/passwd.add`.
-# ${0%/*} — это dirname для шелла; если в $0 нет "/", каталог текущий.
+# stdout goes to the entry point's log, so everything is duplicated to UART via /dev/console.
+# Path to self — by shell means only: neither dirname, nor cut, nor head may be called here.
+# This block runs BEFORE the own busybox is put in place below, that is, in the camera's stock
+# environment, and that can be stripped to the limit: on ST426 (Fullhan) the stock busybox has no
+# dirname, basename, cut, tr, head, uname or pidof. With `dirname` the variable
+# CUSTOM silently became empty, and after that nothing worked: the own busybox was not installed
+# (`--install: applet not found`), users were taken from `//etc/passwd.add`.
+# ${0%/*} is dirname for the shell; if there is no "/" in $0, the directory is the current one.
 case "$0" in
     */*) _d=${0%/*} ;;
     *)   _d=. ;;
@@ -27,29 +27,29 @@ esac
 CUSTOM=${CUSTOM:-$(cd "$_d" && pwd)}
 SVC=$CUSTOM/svc
 log() {
-    # Время — builtin read, по той же причине: cut появится только со своим busybox.
+    # Time — with builtin read, for the same reason: cut appears only with the own busybox.
     read _up _rest < /proc/uptime 2>/dev/null
     msg="[start.sh $_up] $*"
     echo "$msg"
-    # Дублируем в UART: stdout уходит в файл, а консоль — единственное, что видно при отладке.
-    # Проверка — чтобы на хосте (make check) не сыпались ошибки перенаправления.
+    # Duplicate to UART: stdout goes to a file, and the console is the only thing visible during debugging.
+    # The check is so that redirection errors do not pour out on the host (make check).
     [ -w /dev/console ] && echo "$msg" > /dev/console
     return 0
 }
 
-# Платформенные шаги: start.local.sh вызывается как функция local_<этап>, если определена.
-# Файл подключается один раз, в самом начале; функций может не быть — тогда шаг пропускается.
-# Хук, которому важен свой код возврата, должен закончиться явным "return 0"/"return 1":
-# иначе код достанется от последней команды в нём (обычно log, а он почти всегда успешен).
+# Platform steps: start.local.sh is called as the function local_<stage>, if defined.
+# The file is sourced once, at the very beginning; the functions may be absent — then the step is skipped.
+# A hook that cares about its return code must end with an explicit "return 0"/"return 1":
+# otherwise the code comes from its last command (usually log, and that almost always succeeds).
 [ -f "$CUSTOM/start.local.sh" ] && . "$CUSTOM/start.local.sh"
 local_hook() {
     command -v "local_$1" > /dev/null 2>&1 || return 0
     if "local_$1"; then :; else log "local_$1 returned $?"; fi
 }
 
-# Баннер читает /proc напрямую: uname, cut и tr в стоковом busybox могут отсутствовать,
-# а свой встанет только следующим блоком. Версия ядра — из /proc/sys/kernel/osrelease
-# (то же, что `uname -r`), нагрузка и память — разбором строк шеллом.
+# The banner reads /proc directly: uname, cut and tr may be missing in the stock busybox,
+# and the own one is put in place only by the next block. Kernel version — from /proc/sys/kernel/osrelease
+# (the same as `uname -r`), load and memory — by parsing lines in the shell.
 read _kver < /proc/sys/kernel/osrelease 2>/dev/null
 read _l1 _l2 _l3 _rest < /proc/loadavg 2>/dev/null
 _memfree=
@@ -61,16 +61,16 @@ log "  custom start.sh, pid $$, kernel $_kver"
 log "  $_l1 $_l2 $_l3 load, MemFree $_memfree"
 log "=================================================="
 
-# ---------- свой busybox ----------
-# Полный busybox: ссылки на applet'ы в /tmp/bin (на FAT ссылок нет, rootfs read-only).
-# Бинарники запускаются прямо с носителя. Без рабочего busybox дальше идти незачем: стоковый
-# собран урезанным, в нём нет половины нужных applet'ов.
+# ---------- own busybox ----------
+# Full busybox: applet links in /tmp/bin (FAT has no links, rootfs is read-only).
+# Binaries run directly from the medium. Without a working busybox there is no point in going on: the stock one
+# is built cut down and lacks half of the needed applets.
 BB=$CUSTOM/bin/busybox
 DB=$CUSTOM/bin/dropbear
 if [ -x $BB ] && $BB true 2>/dev/null; then
     mkdir -p /tmp/bin
     $BB --install -s /tmp/bin
-    ln -sf $BB /tmp/bin/busybox     # иначе "busybox" в PATH — стоковый
+    ln -sf $BB /tmp/bin/busybox     # otherwise "busybox" in PATH is the stock one
     if [ -x $DB ]; then
         for p in dropbear dropbearkey scp; do ln -sf $DB /tmp/bin/$p; done
     fi
@@ -83,36 +83,36 @@ else
     BB=
 fi
 
-# ---------- платформенное до сети ----------
-# Модули ядра, debugfs, разделы носителя — всё, что должно быть готово раньше служб.
+# ---------- platform steps before the network ----------
+# Kernel modules, debugfs, medium partitions — everything that must be ready before the services.
 local_hook early
 
-# ---------- настройки ----------
-# Значения по умолчанию; etc/net.conf их перекрывает (формат — строки KEY=value, см. образец).
+# ---------- settings ----------
+# Default values; etc/net.conf overrides them (format — KEY=value lines, see the sample).
 MAC= MODE=dhcp HOSTNAME= MTU=1500 IP= NETMASK=255.255.255.0 GATEWAY= DNS=
 TZ=UTC0 HTTP_PORT=80 HTTPS_PORT=443
 if [ -f $CUSTOM/etc/net.conf ]; then
     tr -d '\r' < $CUSTOM/etc/net.conf > /tmp/net.conf && . /tmp/net.conf
 fi
-# Часовой пояс в формате POSIX (musl и uClibc читают переменную TZ; /etc/localtime в стоке нет).
-# Наследуют все процессы, которые запускает start.sh (syslogd, приложение); для SSH — в .profile.
+# Time zone in POSIX format (musl and uClibc read the TZ variable; the stock has no /etc/localtime).
+# Inherited by all processes started by start.sh (syslogd, the application); for SSH — in .profile.
 export TZ
-[ -n "$HOSTNAME" ] && hostname "$HOSTNAME"      # без этого в приглашении root@(none)
+[ -n "$HOSTNAME" ] && hostname "$HOSTNAME"      # without this the prompt shows root@(none)
 
-# ---------- логи в RAM ----------
-# Файл в /tmp, 200 КиБ + одна ротация. Читать: tail -f /var/log/messages.
+# ---------- logs in RAM ----------
+# File in /tmp, 200 KiB + one rotation. Read: tail -f /var/log/messages.
 if [ -n "$BB" ] && ! pidof syslogd > /dev/null; then
     mkdir -p /var/log
     /tmp/bin/syslogd -O /var/log/messages -s 100 -b 1 && /tmp/bin/klogd \
         && log "syslogd: /var/log/messages" || log "syslogd FAILED"
 fi
 
-# ---------- пользователи ----------
-# Копии passwd/shadow/group в /tmp/etc + строки из etc/*.add, затем bind-mount поверх /etc.
-# Повторный запуск start.sh не дописывает строки второй раз.
-add_lines() {   # add_lines <файл в /tmp/etc> <файл .add>
+# ---------- users ----------
+# Copies of passwd/shadow/group in /tmp/etc + lines from etc/*.add, then a bind mount over /etc.
+# Running start.sh again does not append the lines a second time.
+add_lines() {   # add_lines <file in /tmp/etc> <.add file>
     [ -f "$2" ] || return 0
-    [ -n "$(tail -c1 "$1")" ] && echo >> "$1"        # последняя строка без \n
+    [ -n "$(tail -c1 "$1")" ] && echo >> "$1"        # last line without \n
     tr -d '\r' < "$2" | grep -Ev '^[[:space:]]*(#|$)' >> "$1"
 }
 if [ -n "$BB" ] && [ ! -f /tmp/etc/.done ]; then
@@ -121,9 +121,9 @@ if [ -n "$BB" ] && [ ! -f /tmp/etc/.done ]; then
         cp /etc/$f /tmp/etc/$f
         add_lines /tmp/etc/$f $CUSTOM/etc/$f.add
     done
-    # Стоковый busybox часто собран без FEATURE_SHADOWPASSWDS: shadow он не читает и сравнивает
-    # пароль с полем из passwd, где стоит "x". Поэтому хеш из shadow.add переносим в passwd
-    # (только для пользователей из shadow.add). dropbear при поле не "x" тоже берёт хеш оттуда.
+    # The stock busybox is often built without FEATURE_SHADOWPASSWDS: it does not read shadow and compares
+    # the password with the field from passwd, which holds "x". So the hash from shadow.add is moved into passwd
+    # (only for users from shadow.add). dropbear also takes the hash from there when the field is not "x".
     if [ -f $CUSTOM/etc/shadow.add ]; then
         tr -d '\r' < $CUSTOM/etc/shadow.add | grep -Ev '^[[:space:]]*(#|$)' > /tmp/etc/.shadow.add
         awk -F: -v OFS=: 'NR == FNR { if ($2 != "") h[$1] = $2; next }
@@ -139,8 +139,8 @@ if [ -n "$BB" ] && [ ! -f /tmp/etc/.done ]; then
     touch /tmp/etc/.done
     log "users: $(cut -d: -f1,3 /etc/passwd | tr '\n' ' ')"
 
-    # Домашние каталоги из passwd.add, если они в /tmp: .profile с PATH и ключи SSH.
-    # Права 700/600 и владелец обязательны для dropbear; на FAT их нет, поэтому копируем.
+    # Home directories from passwd.add, if they are in /tmp: .profile with PATH and SSH keys.
+    # Permissions 700/600 and the owner are mandatory for dropbear; FAT has none, so we copy.
     tr -d '\r' < $CUSTOM/etc/passwd.add 2>/dev/null | grep -Ev '^[[:space:]]*(#|$)' |
     while IFS=: read -r name _ uid gid _ home _; do
         case "$home" in /tmp/*) ;; *) continue ;; esac
@@ -156,8 +156,8 @@ if [ -n "$BB" ] && [ ! -f /tmp/etc/.done ]; then
     done
 fi
 
-# ---------- сеть ----------
-# Настройки — в etc/net.conf; меняются и с web-страницы (вкладка «Сеть»).
+# ---------- network ----------
+# Settings are in etc/net.conf; also changed from the web page ("Network" tab).
 if [ -n "$BB" ] && [ -f $SVC/eth.sh ] && [ -d /sys/class/net/eth0 ]; then
     if [ -f /tmp/udhcpc.eth0.pid ] && kill -0 "$(cat /tmp/udhcpc.eth0.pid)" 2>/dev/null; then
         log "eth0: udhcpc already running"
@@ -166,23 +166,23 @@ if [ -n "$BB" ] && [ -f $SVC/eth.sh ] && [ -d /sys/class/net/eth0 ]; then
     fi
 fi
 
-# WIFI_MODE в net.conf: off, sta или ap; WIFI_BACKUP=1 — только когда нет связи по кабелю.
+# WIFI_MODE in net.conf: off, sta or ap; WIFI_BACKUP=1 — only when there is no connection over the cable.
 if [ -n "$BB" ] && [ -f $SVC/wifi.sh ]; then
     sh $SVC/wifi.sh start < /dev/null > /dev/null 2>&1 \
         && log "wifi: mode ${WIFI_MODE:-off}$([ "$WIFI_BACKUP" = 0 ] || echo ', backup'), see syslog (tag wifi)" || log "wifi.sh FAILED"
 fi
 
-# ---------- время ----------
-# TIME_MODE в net.conf: auto — NTP, а без интернета Date из HTTP-ответа роутера; manual — с web.
-# RTC без батарейки: после отключения питания часы идут с 1970, пока не придёт время.
+# ---------- time ----------
+# TIME_MODE in net.conf: auto — NTP, and without internet the Date from the router's HTTP response; manual — from the web.
+# RTC without a battery: after power-off the clock counts from 1970 until the time arrives.
 if [ -n "$BB" ] && [ -f $SVC/timesync.sh ]; then
     sh $SVC/timesync.sh start && log "time: $(date), TZ $TZ" || log "timesync FAILED"
 fi
 
-# ---------- HTTP API и страница ----------
-# busybox httpd, корень app/www, API — cgi-bin/api. Порт — HTTP_PORT из net.conf.
-# Доступ: etc/httpd.conf (формат busybox httpd), без него — Basic auth пользователем admin
-# с тем же паролем, что для SSH (":*" — пароль из /etc/passwd, поэтому после блока пользователей).
+# ---------- HTTP API and page ----------
+# busybox httpd, root app/www, API — cgi-bin/api. Port — HTTP_PORT from net.conf.
+# Access: etc/httpd.conf (busybox httpd format), without it — Basic auth as user admin
+# with the same password as for SSH (":*" — password from /etc/passwd, hence after the users block).
 if [ -n "$BB" ] && [ -n "$HTTP_PORT" ] && [ -d $CUSTOM/app/www ]; then
     if pidof httpd > /dev/null; then
         log "httpd already running"
@@ -192,7 +192,7 @@ if [ -n "$BB" ] && [ -n "$HTTP_PORT" ] && [ -d $CUSTOM/app/www ]; then
         else
             echo '/:admin:*' > /tmp/httpd.conf
         fi
-        # httpd уходит в фон сам. Ошибки CGI отдаёт в ответе JSON, stderr не нужен.
+        # httpd goes to the background by itself. CGI errors are returned in the JSON response, stderr is not needed.
         /tmp/bin/httpd -p "$HTTP_PORT" -h $CUSTOM/app/www -c /tmp/httpd.conf -r "${HOSTNAME:-ipcam}" > /dev/null 2>&1
         sleep 1
         if pidof httpd > /dev/null; then
@@ -204,8 +204,8 @@ if [ -n "$BB" ] && [ -n "$HTTP_PORT" ] && [ -d $CUSTOM/app/www ]; then
 fi
 
 # ---------- SSH ----------
-# Ключ хоста — в каталоге, который переживает замену носителя (DROPBEAR_KEYDIR, обычно раздел
-# во флеше); нет такого — рядом с bin/, тогда при замене карты ключ сменится.
+# Host key is in a directory that survives a medium replacement (DROPBEAR_KEYDIR, usually a partition
+# in flash); if there is none, next to bin/, and then the key changes when the SD card is replaced.
 if [ -n "$BB" ] && [ -x $DB ]; then
     if [ -f /tmp/dropbear.pid ] && kill -0 "$(cat /tmp/dropbear.pid)" 2>/dev/null; then
         log "dropbear already running"
@@ -218,7 +218,7 @@ if [ -n "$BB" ] && [ -x $DB ]; then
             /tmp/bin/dropbearkey -t ed25519 -f $KEY > /dev/null 2>&1 && sync
             log "dropbear: new host key $KEY"
         fi
-        # Сообщения dropbear (входы, ошибки) — в syslog; в /tmp/dropbear.log только ошибки запуска.
+        # dropbear messages (logins, errors) go to syslog; /tmp/dropbear.log gets startup errors only.
         if /tmp/bin/dropbear -r $KEY -p 22 -P /tmp/dropbear.pid 2>> /tmp/dropbear.log; then
             log "dropbear on :22"
         else
@@ -227,7 +227,7 @@ if [ -n "$BB" ] && [ -x $DB ]; then
     fi
 fi
 
-# telnetd — только если на носителе есть файл-флаг etc/telnet (вход открытым текстом, для отладки).
+# telnetd — only if the medium has the flag file etc/telnet (plain-text login, for debugging).
 if [ -n "$BB" ] && [ -f $CUSTOM/etc/telnet ]; then
     if pidof telnetd > /dev/null; then
         log "telnetd already running"
@@ -236,41 +236,41 @@ if [ -n "$BB" ] && [ -f $CUSTOM/etc/telnet ]; then
     fi
 fi
 
-# ---------- службы поверх HTTP ----------
-# HTTPS: lighttpd перед httpd. Нужен, если в браузере требуется микрофон (домофон): доступ к
-# микрофону даётся только по HTTPS. HTTPS_PORT в net.conf (пусто или 0 — выключен).
+# ---------- services on top of HTTP ----------
+# HTTPS: lighttpd in front of httpd. Needed if the microphone is required in the browser (intercom): access to
+# the microphone is granted only over HTTPS. HTTPS_PORT in net.conf (empty or 0 — off).
 if [ -n "$BB" ] && [ -f $SVC/https.sh ] && pidof httpd > /dev/null; then
     sh $SVC/https.sh start < /dev/null > /dev/null 2>&1 \
         && log "https: $(sh $SVC/https.sh status)" || log "https.sh FAILED, see syslog (tag https)"
 fi
 
-# mDNS — камера доступна как http://<HOSTNAME>.local/. После dropbear и httpd: объявляются
-# только запущенные службы. MDNS=0 в net.conf — выключено.
+# mDNS — the camera is reachable as http://<HOSTNAME>.local/. After dropbear and httpd: only
+# running services are announced. MDNS=0 in net.conf — off.
 if [ -n "$BB" ] && [ -f $SVC/mdns.sh ]; then
     sh $SVC/mdns.sh start < /dev/null > /dev/null 2>&1 \
         && log "mdns: $(sh $SVC/mdns.sh status)" || log "mdns.sh FAILED, see syslog (tag mdns)"
 fi
 
-# ONVIF: WS-Discovery и службы — камеру находят NVR, Home Assistant, Frigate. ONVIF=0 — выключено.
+# ONVIF: WS-Discovery and services — the camera is found by NVRs, Home Assistant, Frigate. ONVIF=0 — off.
 if [ -n "$BB" ] && [ -f $SVC/onvif.sh ]; then
     sh $SVC/onvif.sh start < /dev/null > /dev/null 2>&1 \
         && log "onvif: $(sh $SVC/onvif.sh status)" || log "onvif.sh FAILED, see syslog (tag onvif)"
 fi
 
-# MQTT: состояние, события зон и команды через брокер, автообнаружение в Home Assistant.
-# MQTT=0 в net.conf (по умолчанию) — выключено. Подключается в фоне и сам переподключается.
+# MQTT: state, zone events and commands through a broker, auto discovery in Home Assistant.
+# MQTT=0 in net.conf (default) — off. Connects in the background and reconnects by itself.
 if [ -n "$BB" ] && [ -f $SVC/mqtt.sh ]; then
     sh $SVC/mqtt.sh start < /dev/null > /dev/null 2>&1 \
         && log "mqtt: $(sh $SVC/mqtt.sh status)" || log "mqtt.sh FAILED, see syslog (tag mqtt)"
 fi
 
-# ---------- платформенное перед приложением ----------
-# Раздел для записей, диагностика, всё, что должно быть готово к старту приложения.
+# ---------- platform steps before the application ----------
+# Recordings partition, diagnostics, everything that must be ready before the application starts.
 local_hook late
 
-# ---------- копия логов на носитель ----------
-# Логи живут в tmpfs; logsd.sh переносит их на карту. Стартует до приложения: строки загрузки
-# копятся в RAM и уходят на карту, когда раздел смонтирован.
+# ---------- copy of the logs to the medium ----------
+# Logs live in tmpfs; logsd.sh moves them to the SD card. Starts before the application: boot lines
+# accumulate in RAM and go to the SD card once the partition is mounted.
 if [ -n "$BB" ] && [ -f $SVC/logsd.sh ]; then
     if pgrep -f logsd.sh > /dev/null; then
         log "logsd already running"
@@ -280,14 +280,14 @@ if [ -n "$BB" ] && [ -f $SVC/logsd.sh ]; then
     fi
 fi
 
-# ---------- приложение ----------
-# app/run.sh start|stop|restart|status; что запускать — app/app.conf.
+# ---------- application ----------
+# app/run.sh start|stop|restart|status; what to run — app/app.conf.
 if [ -n "$BB" ] && [ -f $CUSTOM/app/run.sh ]; then
     sh $CUSTOM/app/run.sh start
 fi
 
-# ---------- разовые команды ----------
-# etc/cmd.sh выполняется один раз, вывод в etc/cmd.log, затем файл переименовывается в cmd.sh.done.
+# ---------- one-off commands ----------
+# etc/cmd.sh is executed once, output to etc/cmd.log, then the file is renamed to cmd.sh.done.
 if [ -f $CUSTOM/etc/cmd.sh ]; then
     log "run $CUSTOM/etc/cmd.sh, output in $CUSTOM/etc/cmd.log"
     sh $CUSTOM/etc/cmd.sh > $CUSTOM/etc/cmd.log 2>&1

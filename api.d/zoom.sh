@@ -1,5 +1,5 @@
-# cgi-bin/api: GET|POST zoom. Подключается из api (use zoom), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET|POST zoom. Sourced from api (use zoom), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
 do_zoom() {
     pid=$(app_pid)

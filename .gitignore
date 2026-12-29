@@ -1,4 +1,4 @@
-# Сборка — в каталогах проектов плат, здесь её быть не должно
+# The build is in the board project directories, there must be none here
 out/
 *.o
 *.d

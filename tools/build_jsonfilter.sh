@@ -1,38 +1,38 @@
 #!/bin/sh
-# jsonfilter: разбор JSON в скриптах (cgi-bin/api и др.) вместо sed по шаблону — утилита OpenWrt
-# (jsonpath, ISC) на json-c (MIT). json-c линкуется статически, libc берётся та, которой собран
-# тулчейн платы.
+# jsonfilter: JSON parsing in scripts (cgi-bin/api etc.) instead of pattern-based sed — an OpenWrt utility
+# (jsonpath, ISC) on json-c (MIT). json-c is linked statically, libc is the one the board
+# toolchain was built with.
 #
-#   CROSS=<префикс> DL=<каталог архивов> DEST=<куда положить> tools/build_jsonfilter.sh
+#   CROSS=<prefix> DL=<archive directory> DEST=<where to put> tools/build_jsonfilter.sh
 #
-# Переменные (все обязательны, кроме OPT):
-#   CROSS   префикс тулчейна, например arm-openwrt-linux-muslgnueabi- (со знаком "-" на конце)
-#   DL      каталог с архивами исходников (вне git, см. ниже)
-#   DEST    каталог, куда положить готовый jsonfilter (обычно .../out/sd/custom/bin)
-#   BUILD   рабочий каталог сборки (по умолчанию $DEST/../../build/jsonfilter)
-#   OPT     флаги компилятора; по умолчанию armv7-a + neon-vfpv4, hard-float
+# Variables (all mandatory except OPT):
+#   CROSS   toolchain prefix, e.g. arm-openwrt-linux-muslgnueabi- (with "-" at the end)
+#   DL      directory with source archives (outside git, see below)
+#   DEST    directory to put the finished jsonfilter into (usually .../out/sd/custom/bin)
+#   BUILD   build working directory (default $DEST/../../build/jsonfilter)
+#   OPT     compiler flags; default is armv7-a + neon-vfpv4, hard-float
 #
-# Запускать внутри контейнера/окружения, где тулчейн платы уже в PATH: своего Docker у этого
-# скрипта нет — каждая плата поднимает тулчейн по-своему (у Allwinner это tina.sh, у Fullhan
-# свой). Обёртка проекта платы задаёт CROSS/DL/DEST/OPT и вызывает этот скрипт.
+# Run inside a container/environment where the board toolchain is already in PATH: this
+# script has no Docker of its own — each board brings up its toolchain its own way (Allwinner has tina.sh, Fullhan
+# its own). The board project's wrapper sets CROSS/DL/DEST/OPT and calls this script.
 #
-# Исходники — архивы в $DL (в git не идут):
+# Sources — archives in $DL (not kept in git):
 #   curl -fL -o jsonpath-b903421.tar.gz https://github.com/openwrt/jsonpath/archive/b9034210bd331749673416c6bf389cccd4e23610.tar.gz
 #   curl -fL -o json-c-0.17.tar.gz      https://github.com/json-c/json-c/archive/refs/tags/json-c-0.17-20230812.tar.gz
 #   curl -fL -o libubox-a396f38.tar.gz  https://github.com/openwrt/libubox/archive/a396f38a8568a1d670c240465cd8d24fdfdf6463.tar.gz
 #
-# cmake в образах сборки обычно нет: json-c собирается прямо компилятором, config.h написан
-# здесь (подходит и musl, и uClibc — проверяется только наличием заголовков). Из libubox нужны
-# только list.h, utils.h и utils.c (calloc_a). Парсер пути строит lemon из архива jsonpath
-# (собирается для хоста, нужен хостовый gcc).
+# build images usually have no cmake: json-c is built directly by the compiler, config.h is written
+# here (suits both musl and uClibc — only header presence is checked). From libubox only
+# list.h, utils.h and utils.c (calloc_a) are needed. The path parser is built by lemon from the jsonpath archive
+# (built for the host, a host gcc is needed).
 #
-# Правки — tools/jsonfilter-patches/:
-#   0001 — объекты и массивы печатаются без пробелов и без "\/", дробные числа в режиме export —
-#          как в источнике: вырезанное из vrec.json совпадает с источником побайтно;
-#   0002 — метка сборки "compact-2" в справке, по ней tools/deploy.sh отличает сборку с патчами;
-#   0003 — опция -j: каждое значение печатается текстом JSON (строка в кавычках), из таких
-#          значений api собирает части настроек.
-# Скрипты камеры зависят от 0001 и 0003; менять метку в 0002 при каждой смене формата вывода.
+# Patches — tools/jsonfilter-patches/:
+#   0001 — objects and arrays are printed without spaces and without "\/", fractional numbers in export mode —
+#          as in the source: what is cut out of vrec.json matches the source byte for byte;
+#   0002 — build mark "compact-2" in the help text, tools/deploy.sh uses it to tell a patched build;
+#   0003 — option -j: each value is printed as JSON text (a string in quotes), from such
+#          values api assembles parts of the settings.
+# Camera scripts depend on 0001 and 0003; change the mark in 0002 on every output format change.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -46,8 +46,8 @@ OPT=${OPT:--Os -pipe -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-ab
 command -v "${CROSS}gcc" >/dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
 command -v gcc >/dev/null || { echo "нет gcc для хоста (нужен для lemon)" >&2; exit 1; }
 
-# У jsonpath и libubox две суммы: архив коммита (ссылки выше) и архив ветки, скачанный раньше.
-# Содержимое одно, различается имя каталога внутри.
+# jsonpath and libubox have two checksums: the commit archive (links above) and the branch archive downloaded earlier.
+# The contents are the same, the directory name inside differs.
 sum_ok() {
     f=$DL/$1; shift
     [ -f "$f" ] || { echo "нет $f: ссылка на загрузку — в шапке $0" >&2; exit 1; }
@@ -70,7 +70,7 @@ done
 tar -xzf "$DL/json-c-0.17.tar.gz" -C "$B/jc" --strip-components=1
 tar -xzf "$DL/libubox-a396f38.tar.gz" -C "$B/ubox" --strip-components=1
 
-# --- json-c: config.h без autoconf
+# --- json-c: config.h without autoconf
 cd "$B/jc"
 cat > config.h <<'EOF'
 #define HAVE_DLFCN_H 1
@@ -133,7 +133,7 @@ JC_SRC="arraylist.c debug.c json_c_version.c json_object.c json_object_iterator.
 "${CROSS}ar" rcs libjson-c.a ./*.o
 cp ./*.h "$B/inc/json-c/"
 
-# --- libubox: только заголовки и utils.c
+# --- libubox: only headers and utils.c
 cp "$B/ubox/list.h" "$B/ubox/utils.h" "$B/inc/libubox/"
 
 # --- jsonfilter

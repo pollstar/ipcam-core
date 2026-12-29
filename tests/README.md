@@ -1,45 +1,47 @@
+**English** | [Русский](README.ru.md)
+
 # make check
 
-Проверка общего кода на ПК: хостовый gcc, заглушки HAL и разные наборы `FEAT_*`. Камера, тулчейн и SDK
-не нужны. Запускать до коммита в `src/core`, `include` и `mk`.
+Checking the common code on a PC: host gcc, HAL stubs and various `FEAT_*` sets. No camera, toolchain or SDK
+is needed. Run before committing to `src/core`, `include` and `mk`.
 
 ```sh
-make check                                  # все наборы
-make check BOARD=../плата/board.mk          # ещё и настоящий board.mk платы
-make check-no_PTZ                           # один набор
-make check NET=0                            # без rtsp.cpp и webrtc.c
+make check                                  # all sets
+make check BOARD=../board/board.mk          # also the real board.mk of a board
+make check-no_PTZ                           # a single set
+make check NET=0                            # without rtsp.cpp and webrtc.c
 ```
 
-Первый запуск собирает live555, mbedTLS, libsrtp и vo-aacenc для ПК из архивов в `DL` (по умолчанию
-`~/openipc_v851se/sdk/dl`), дальше они берутся из `out/check`.
+The first run builds live555, mbedTLS, libsrtp and vo-aacenc for the PC from the archives in `DL` (by default
+`~/openipc_v851se/sdk/dl`); after that they are taken from `out/check`.
 
-## Наборы
+## Sets
 
-- `none` — все функции выключены; `st426` и `v851se` — функции плат. `v851se` включает всё.
-- `only_X` — одна функция; `no_X` — всё, кроме неё, без сетевых модулей.
+- `none` — all features off; `st426` and `v851se` — the boards' features. `v851se` enables everything.
+- `only_X` — a single feature; `no_X` — everything except it, without the network modules.
 
-Функции плат записаны в `boards/`. Изменился `board.mk` проекта платы — поправить и здесь.
+The boards' features are recorded in `boards/`. If a board project's `board.mk` changed, update it here too.
 
-## Что ловится
+## What is caught
 
-- поле или вызов функции, которой у набора нет, вне `#if FEAT_*`; опечатка в имени `FEAT_*`;
-- сменившаяся сигнатура HAL и новый вызов без реализации;
-- негодный JSON в `config` и `/tmp/vrec.json`: пустая заглушка `*_json`, повторный ключ;
-- синтаксис shell-скриптов;
-- `make check-audio`: `audio.c` с подставным микрофоном и настоящим кодером — метки времени против часов видео,
-  окно глушения, A-law, пакеты для файла записи, `mic_gain` на ходу. Нужен `ffmpeg`;
-- `make check-ptz`: `ptz.c` с подставными моторами — хоминг, остановки на ходу, перезапуск и люфт: положение в
-  состоянии должно совпадать с положением головы;
-- `make check-zones`: `zones.c` — попадает ли человек в зону по рамке NPU, в том числе обрезанной низом кадра.
+- a field or a call of a feature the set does not have, outside `#if FEAT_*`; a typo in a `FEAT_*` name;
+- a changed HAL signature and a new call without an implementation;
+- invalid JSON in `config` and `/tmp/vrec.json`: an empty `*_json` stub, a duplicate key;
+- shell script syntax;
+- `make check-audio`: `audio.c` with a fake microphone and a real encoder — timestamps against the video clock,
+  the muting window, A-law, packets for the recording file, `mic_gain` on the fly. Needs `ffmpeg`;
+- `make check-ptz`: `ptz.c` with fake motors — homing, stops on the move, restart and backlash: the position in
+  the state must match the position of the head;
+- `make check-zones`: `zones.c` — whether a person falls into a zone by the NPU box, including one clipped by the bottom of the frame.
 
-## Что не ловится
+## What is not caught
 
-- работа с железом и сам видеотракт: заглушки кадров не дают, потоки не запускаются;
-- отличия 32-битной сборки: размеры типов, форматы `printf`, soft-float. Их видит только сборка платы;
-- соответствие HAL конкретной платы контракту: её `hal_*.c` здесь не собираются;
-- ошибки времени выполнения в скриптах и страница управления.
+- work with the hardware and the video pipeline itself: the stubs give no frames, the threads are not started;
+- differences of the 32-bit build: type sizes, `printf` formats, soft-float. Only a board build sees them;
+- whether a particular board's HAL matches the contract: its `hal_*.c` are not built here;
+- runtime errors in the scripts, and the control page.
 
-## Когда меняется контракт
+## When the contract changes
 
-Новая функция в `include/hal` — добавить заглушку в `stubs/hal.c`. Перенесён `zoom.c` — убрать
-его раздел из `stubs/modules.c`. Новая `FEAT_*` — добавить в `FEATS` корневого `Makefile`.
+A new function in `include/hal` — add a stub to `stubs/hal.c`. `zoom.c` moved — remove
+its section from `stubs/modules.c`. A new `FEAT_*` — add it to `FEATS` in the root `Makefile`.

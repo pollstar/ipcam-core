@@ -1,9 +1,9 @@
 /*
- * core.h — общее состояние приложения: настройки и конвейеры. Платформенных типов здесь нет:
- * всё, что было ISP_DEV/VENC_CHN/VencHeaderData, спрятано за hal_priv.
+ * core.h — common application state: settings and pipelines. There are no platform types here:
+ * everything that was ISP_DEV/VENC_CHN/VencHeaderData is hidden behind hal_priv.
  *
- * Пришло из openipc_v851se/app/src/vrec/core.h; оттуда убраны поля gun_* и zoom_* там, где
- * плата их не имеет (FEAT_GUN, FEAT_ZOOM), и разорвана зависимость от заголовков MPP.
+ * Came from openipc_v851se/app/src/vrec/core.h; the gun_* and zoom_* fields were removed where
+ * the board does not have them (FEAT_GUN, FEAT_ZOOM), and the dependency on MPP headers was broken.
  */
 #ifndef IPCAM_CORE_H
 #define IPCAM_CORE_H
@@ -14,30 +14,30 @@
 #include "core/board.h"
 #include "core/ipcam.h"
 
-enum { IR_OFF, IR_MONO };               /* ИК выкл; вкл + ч/б */
+enum { IR_OFF, IR_MONO };               /* IR off; on + black and white */
 
 struct vrec_cfg {
-    /* ---------- видео основного конвейера ---------- */
+    /* ---------- main pipeline video ---------- */
     int sensor_fps, ae_min_fps;
     int vipp, width, height, fps, kbps, gop_sec, seg_sec, total_sec, rot180, rec;
     int rtsp_port, webrtc_port, ir;
     int lbc;
 
-    /* ---------- запись и место ---------- */
+    /* ---------- recording and space ---------- */
     int seg_mb, min_free_mb, min_free_pct, max_rec_mb, keep_days;
     int rec_mode, event_pre, event_post;
     char outdir[256], full_policy[8], container[8];
 
-    /* ---------- фото ---------- */
+    /* ---------- photo ---------- */
     int photo_interval, photo_quality;
 
-    /* ---------- сеть ---------- */
+    /* ---------- network ---------- */
     char rtsp_path[64], rtsp_auth[64];
 
-    /* ---------- OSD и маски ---------- */
+    /* ---------- OSD and masks ---------- */
     int osd;
     char osd_items[64], osd_text[128], osd_time_fmt[128], osd_pos[4];
-    char mask[384];                     /* "x0,y0,x1,y1[@pan,tilt];p:x,y,...;..." в % кадра */
+    char mask[384];                     /* "x0,y0,x1,y1[@pan,tilt];p:x,y,...;..." in % of the frame */
 
     char ispcfg[256];
     char status[128];
@@ -48,7 +48,7 @@ struct vrec_cfg {
 #endif
 #if FEAT_ZOOM
     int zoom, zoom_ratio, zoom_limit, zoom_x, zoom_y, ae_trace;
-    int photo_zoom;                     /* фото основного сенсора с зумом, как видео (photo.c) */
+    int photo_zoom;                     /* photos of the main sensor with zoom, like video (photo.c) */
 #endif
 #if FEAT_NPU
     int npu, npu_rate, npu_thr, npu_photo;
@@ -80,35 +80,35 @@ struct vrec_cfg {
 extern struct vrec_cfg cfg;
 
 /*
- * Конвейер: сенсор → VI + ISP → энкодер → файлы, RTSP, WebRTC.
- * 0 — основной, 1 — gun (только при FEAT_GUN).
+ * Pipeline: sensor → VI + ISP → encoder → files, RTSP, WebRTC.
+ * 0 — main, 1 — gun (only with FEAT_GUN).
  *
- * Платформенные дескрипторы (канал ISP, канал кодера, заголовок потока) лежат в hal_priv:
- * его заводит, читает и освобождает только HAL.
+ * Platform descriptors (ISP channel, encoder channel, stream header) are in hal_priv:
+ * only the HAL creates, reads and frees it.
  */
 struct pipe {
     int id, vipp, width, height, fps, kbps, rot180, rec;
-    const char *rtsp_path, *suffix;     /* suffix — в имени файла после времени */
+    const char *rtsp_path, *suffix;     /* suffix — in the file name after the time */
 
     void *hal_priv;
 
-    int isp_on;                         /* ISP запущен: профиль можно менять на ходу */
+    int isp_on;                         /* ISP is running: the profile can be changed on the fly */
     int vipp_on, chn_on, venc_on, bound, recv_on, thread_on;
-    const void *hdr;                    /* SPS/PPS кодера (hal_venc_header), память HAL */
-    unsigned hdr_len;                   /* 0 — заголовка нет */
+    const void *hdr;                    /* encoder SPS/PPS (hal_venc_header), HAL memory */
+    unsigned hdr_len;                   /* 0 — no header */
 
-    int rtsp;                           /* id потока RTSP или -1 */
-    int webrtc;                         /* id потока WebRTC или -1 */
+    int rtsp;                           /* RTSP stream id or -1 */
+    int webrtc;                         /* WebRTC stream id or -1 */
 
     pthread_t th;
-    volatile int done;                  /* поток кодера закончил */
-    volatile int stop;                  /* остановить только этот конвейер */
+    volatile int done;                  /* encoder thread has finished */
+    volatile int stop;                  /* stop only this pipeline */
 
-    /* Для /tmp/vrec.json, под g_smtx. */
+    /* For /tmp/vrec.json, under g_smtx. */
     const char *state;                  /* starting, running, stopped, error, low_memory */
     double fps_now, kbps_now;
-    volatile int sec_fps, sec_kbps;     /* за последнюю секунду: для OSD, без g_smtx */
-    volatile double last_frame;         /* now_sec() последнего кадра из кодера: сторож */
+    volatile int sec_fps, sec_kbps;     /* over the last second: for OSD, without g_smtx */
+    volatile double last_frame;         /* now_sec() of the last frame from the encoder: watchdog */
     unsigned long frames, no_frame;
     int clients, wclients;              /* RTSP, WebRTC */
     char file[300];
@@ -125,18 +125,18 @@ static inline const char *pipe_name(const struct pipe *p)
 #endif
 }
 
-/* ---------- conf.c: настройки — vrec.conf, ключи командной строки, проверки ---------- */
+/* ---------- conf.c: settings — vrec.conf, command line switches, checks ---------- */
 
-#define REC_READY "/tmp/rec.ready"      /* start.sh: раздел записей смонтирован, в файле — путь */
+#define REC_READY "/tmp/rec.ready"      /* start.sh: the recordings partition is mounted, the file holds the path */
 #define VREC_STATUS "/tmp/vrec.json"
 #ifndef VREC_CONF
 #define VREC_CONF "/media/custom/app/vrec.conf"
 #endif
 #ifndef PTZ_PRESETS
-#define PTZ_PRESETS "/media/custom/app/ptz.conf"    /* пресеты PTZ: пишет cgi-bin/api, ptz.c читает слот «boot» */
+#define PTZ_PRESETS "/media/custom/app/ptz.conf"    /* PTZ presets: written by cgi-bin/api, ptz.c reads the "boot" slot */
 #endif
 #ifndef PTZ_LAST
-#define PTZ_LAST "/media/custom/app/ptz.last"       /* последнее положение PTZ: переживает перезагрузку (ptz.c) */
+#define PTZ_LAST "/media/custom/app/ptz.last"       /* last PTZ position: survives a reboot (ptz.c) */
 #endif
 
 int load_conf(const char *path, int must);
@@ -150,17 +150,17 @@ extern pthread_mutex_t g_smtx;
 void status_init(void);
 void status_write(const char *state);
 
-/* ---------- pipe.c: конвейер как целое (общий; железо — через HAL) ---------- */
+/* ---------- pipe.c: the pipeline as a whole (common; hardware — via HAL) ---------- */
 
 void pipe_init(struct pipe *p, int id);
-int pipe_start(struct pipe *p);         /* собрать: захват, кодер, наложение; кадры ещё не идут */
-int pipe_run(struct pipe *p);           /* пустить кадры; после него есть hdr */
-void pipe_stop(struct pipe *p);         /* разобрать всё, что успело собраться */
+int pipe_start(struct pipe *p);         /* assemble: capture, encoder, overlay; frames do not flow yet */
+int pipe_run(struct pipe *p);           /* start the frames; hdr exists after it */
+void pipe_stop(struct pipe *p);         /* tear down everything that managed to be assembled */
 int pipe_running(const struct pipe *p);
 
-/* ---------- record.c: поток кодера — кадры в RTSP, WebRTC и файлы ---------- */
+/* ---------- record.c: encoder thread — frames to RTSP, WebRTC and files ---------- */
 
-#define SEG_MAX_MB 4000                 /* FAT32: файл меньше 4 ГиБ; запас на GOP */
+#define SEG_MAX_MB 4000                 /* FAT32: a file under 4 GiB; margin for a GOP */
 void *record_thread(void *arg);         /* arg — struct pipe * */
 
 /* ---------- vrec.c: main ---------- */

@@ -1,39 +1,39 @@
 #!/bin/sh
-# Заливка custom/ на карту камеры по SSH, без вытаскивания карты.
+# Upload custom/ to the camera's SD card over SSH, without removing the card.
 #
-#   deploy.sh [-r] <хост> [файл ...]
+#   deploy.sh [-r] <host> [file ...]
 #
-# Вызывается из проекта платы (у каждой свои каталоги и путь на камере), поэтому настройки —
-# через окружение; задать их удобно в обёртке tools/deploy.sh проекта:
+# Called from a board project (each has its own directories and path on the camera), so settings come
+# through the environment; it is convenient to set them in the project's tools/deploy.sh wrapper:
 #
-#   SD_SRC    каталоги-источники через пробел, сливаются в указанном порядке (позже — поверх):
-#             обычно "<проект>/sd/custom <проект>/out/sd/custom <core>/www ..."
-#   SD_DEST   каталог на камере, куда всё ложится (по умолчанию /mnt/sdcard/custom)
-#   SD_USER   пользователь SSH по умолчанию (по умолчанию admin)
-#   SD_MOUNT  точка монтирования карты, наличие проверяется перед заливкой
-#             (по умолчанию каталог верхнего уровня из SD_DEST)
-#   SD_KEEP   файлы через пробел, свои у каждой камеры (etc/net.conf ...): если такой на камере уже
-#             есть, он остаётся как был. Заменить — указать этот файл в команде явно
-#   SSH_OPTS  опции ssh
+#   SD_SRC    source directories separated by spaces, merged in the given order (later ones on top):
+#             usually "<project>/sd/custom <project>/out/sd/custom <core>/www ..."
+#   SD_DEST   directory on the camera where everything goes (default /mnt/sdcard/custom)
+#   SD_USER   default SSH user (default admin)
+#   SD_MOUNT  SD card mount point, its presence is checked before uploading
+#             (default is the top-level directory of SD_DEST)
+#   SD_KEEP   space-separated files that are specific to each camera (etc/net.conf ...): if such a file is already
+#             on the camera, it stays as it was. To replace it, name the file in the command explicitly
+#   SSH_OPTS  ssh options
 #
-# Файлы указываются относительно корня custom/: start.sh etc/net.conf app/run.sh ...
-# Без списка файлов заливается всё, кроме уже имеющихся на камере файлов из SD_KEEP.
-# -r — после заливки перезапустить приложение (app/run.sh restart). Перед этим читается
-# ~/.profile: там TZ, выставленный при загрузке; без него ssh-команда запустит приложение
-# в UTC и имена файлов записей будут со сдвигом.
-# Хост — адрес или user@адрес. Опции ssh — через SSH_OPTS.
+# Files are given relative to the custom/ root: start.sh etc/net.conf app/run.sh ...
+# Without a file list everything is uploaded except SD_KEEP files already present on the camera.
+# -r — restart the application after uploading (app/run.sh restart). Before that
+# ~/.profile is read: it has the TZ set at boot; without it the ssh command would start the application
+# in UTC and recording file names would be offset.
+# Host — an address or user@address. ssh options — via SSH_OPTS.
 #
-# Один вызов ssh: файлы идут tar-потоком прямо на карту, в <SD_DEST>/.deploy, и оттуда
-# переименовываются на место (mv в пределах одной ФС — без копирования). Так заменяются и
-# бинарники, которые сейчас запущены с карты (busybox, dropbear): запись поверх работающего
-# файла дала бы "Text file busy". В конце — sync.
-# Не через /tmp: это tmpfs в RAM, полная заливка (~8 МБ) при работающем приложении доводила
-# до OOM.
+# A single ssh call: files go as a tar stream straight to the SD card, into <SD_DEST>/.deploy, and from there
+# are renamed into place (mv within one filesystem — no copying). This also replaces
+# binaries currently running from the card (busybox, dropbear): writing over a running
+# file would give "Text file busy". sync at the end.
+# Not via /tmp: it is a tmpfs in RAM, a full upload (~8 MB) with the application running led
+# to OOM.
 set -eu
 
 DEST=${SD_DEST:-/mnt/sdcard/custom}
 USER_DEF=${SD_USER:-admin}
-# Точка монтирования: первый каталог пути (/mnt/sdcard/custom → /mnt/sdcard), если не задана.
+# Mount point: the first directory of the path (/mnt/sdcard/custom → /mnt/sdcard) unless set.
 MOUNT=${SD_MOUNT:-$(dirname "$DEST")}
 
 restart=
@@ -44,7 +44,7 @@ case "$host" in *@*) ;; *) host=$USER_DEF@$host ;; esac
 
 [ -n "${SD_SRC:-}" ] || { echo "не задан SD_SRC: каталоги-источники через пробел" >&2; exit 2; }
 
-# Из SD_KEEP убираются файлы, названные в команде явно: их заменить и просили.
+# Files named explicitly in the command are removed from SD_KEEP: replacing them is what was asked.
 keep=
 for k in ${SD_KEEP:-}; do
     for f in "$@"; do [ "${f#./}" = "$k" ] && continue 2; done
@@ -54,15 +54,15 @@ done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-# Источники сливаются в порядке перечисления: что идёт позже, перекрывает предыдущее.
+# Sources are merged in the order listed: what comes later overrides what came before.
 for d in $SD_SRC; do
     [ -d "$d" ] || { echo "нет каталога-источника $d" >&2; exit 1; }
     cp -a "$d/." "$stage/"
 done
 
-# api рассчитан на jsonfilter с патчами tools/jsonfilter-patches (вывод без пробелов):
-# метка сборки — в самом файле. Проверяется и при полной заливке: без утилиты или со старой
-# сборкой api на карте не работает.
+# api expects jsonfilter with the tools/jsonfilter-patches patches (output without spaces):
+# the build mark is in the file itself. Also checked on a full upload: without the utility or with an old
+# build, api on the card does not work.
 jf_check() {
     [ -f "$stage/bin/jsonfilter" ] || { echo "нет bin/jsonfilter в источниках: сначала tools/build_jsonfilter.sh" >&2; return 1; }
     grep -aq 'compact-2' "$stage/bin/jsonfilter" ||
@@ -71,19 +71,19 @@ jf_check() {
 if [ $# -eq 0 ]; then jf_check; fi
 if [ $# -gt 0 ]; then
     sel=$(mktemp -d)
-    # обработчики api — в app/api.d (подгружаются по адресу запроса): api без них не работает,
-    # а они — без api
+    # api handlers are in app/api.d (loaded by request path): api does not work without them,
+    # nor they without api
     for f in "$@"; do
         case "$f" in app/www/cgi-bin/api|app/api.d|app/api.d/*) set -- "$@" app/www/cgi-bin/api $(cd "$stage" && ls app/api.d/*.sh); break ;; esac
     done
-    # lib/json.sh нужен всем скриптам (js, jsn): идёт с любым из них, иначе на карте без него
-    # они пишут пустые строки
+    # lib/json.sh is needed by all scripts (js, jsn): it goes with any of them, otherwise on a card without it
+    # they write empty strings
     for f in "$@"; do
         case "$f" in *.sh|app/www/cgi-bin/api) set -- "$@" lib/json.sh; break ;; esac
     done
-    # эти скрипты разбирают JSON утилитой bin/jsonfilter (jf в lib/json.sh), api без неё
-    # отвечает 500: идёт вместе с любым из них. Остальным скриптам она не нужна — их можно
-    # залить и без сборки.
+    # these scripts parse JSON with the bin/jsonfilter utility (jf in lib/json.sh), api without it
+    # answers 500: it goes together with any of them. The other scripts do not need it — they can be
+    # uploaded without the build too.
     for f in "$@"; do
         case "$f" in app/www/cgi-bin/api|mqtt.sh|app/onvif-ptz.sh|start.sh) set -- "$@" bin/jsonfilter; break ;; esac
     done
@@ -101,7 +101,7 @@ fi
 echo "→ $host:$DEST/"
 (cd "$stage" && find . -type f | sed 's|^\./|  |')
 
-# На камере: PATH сессии начинается с /tmp/bin (свой busybox с карты).
+# On the camera: the session PATH starts with /tmp/bin (own busybox from the card).
 tar -C "$stage" --owner=0 --group=0 -cf - . | ssh ${SSH_OPTS:-} "$host" '
 set -e
 grep -q " '"$MOUNT"' " /proc/mounts || { echo "карта не смонтирована в '"$MOUNT"'" >&2; exit 1; }

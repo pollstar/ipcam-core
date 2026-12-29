@@ -1,15 +1,15 @@
 /*
- * hal_video.h — видеотракт: сенсор → VI/ISP → энкодер → поток. Это единственное место, где общий
- * код касается MPP платформы; реализация — в <проект>/app/src/hal/.
+ * hal_video.h — video pipeline: sensor → VI/ISP → encoder → stream. This is the only place where the common
+ * code touches the platform MPP; the implementation is in <project>/app/src/hal/.
  *
- * Модель, общая для Allwinner MPP (V851SE) и Fullhan MPP (FH8852): конвейер — это канал захвата,
- * связанный с каналом кодера. Общий код конвейером владеет (struct pipe), а создаёт и разбирает
- * его HAL. Из кодера общий код забирает готовые кадры (hal_venc_get/_release) и раздаёт их
- * в файлы, RTSP и WebRTC — эта часть платформы не касается.
+ * The model, common to Allwinner MPP (V851SE) and Fullhan MPP (FH8852): a pipeline is a capture channel
+ * bound to an encoder channel. The common code owns the pipeline (struct pipe), while its HAL creates and
+ * tears it down. The common code takes ready frames from the encoder (hal_venc_get/_release) and distributes them
+ * to files, RTSP and WebRTC — that part does not concern the platform.
  *
- * Все функции возвращают 0 при успехе и -1 при ошибке, кроме отмеченных особо.
- * Поточность: pipe_*, hal_vi_* и hal_venc_create зовёт главный поток; hal_venc_get/_release —
- * только поток кодера этого конвейера.
+ * All functions return 0 on success and -1 on error, except where noted.
+ * Threading: pipe_*, hal_vi_* and hal_venc_create are called by the main thread; hal_venc_get/_release —
+ * only by the encoder thread of this pipeline.
  */
 #ifndef IPCAM_HAL_VIDEO_H
 #define IPCAM_HAL_VIDEO_H
@@ -21,77 +21,77 @@
 struct pipe;
 struct json;
 
-/* ---------- жизненный цикл подсистемы ---------- */
+/* ---------- subsystem life cycle ---------- */
 
-int hal_video_init(void);               /* до любого конвейера: MPP SYS, видеопамять */
+int hal_video_init(void);               /* before any pipeline: MPP SYS, video memory */
 void hal_video_deinit(void);
 
-/* ---------- захват: сенсор + ISP ---------- */
+/* ---------- capture: sensor + ISP ---------- */
 
 int hal_vi_start(struct pipe *p);
 void hal_vi_stop(struct pipe *p);
 
-/* Поворот на 180° без остановки захвата. -1 — плата так не умеет или не вышло: картинка прежняя, поворот
- * применится перезапуском. */
+/* Rotation by 180° without stopping capture. -1 — the board cannot do this or it failed: the picture is as before, the rotation
+ * will be applied by a restart. */
 int hal_vi_rotate(struct pipe *p, int rot180);
 
-/* Профиль ISP: день/ночь/белый свет. Зовётся при старте и на ходу после смены режима подсветки.
- * Платформа без сменных профилей реализует это пустой функцией. */
+/* ISP profile: day/night/white light. Called at start and on the fly after the illumination mode changes.
+ * A platform without switchable profiles implements this as an empty function. */
 void hal_isp_load_cfg(const struct pipe *p, int ir_mode);
 
-/* ---------- кодер ---------- */
+/* ---------- encoder ---------- */
 
 /*
- * Порядок: hal_vi_start → hal_venc_create → hal_venc_start → кадры → hal_venc_stop → hal_venc_destroy →
- * hal_vi_stop. Пуск отделён от создания, потому что кадры после него копятся, а забирает их поток, который
- * к этому моменту должен вот-вот начаться; остановка — потому что наложение снимают с кодера, который уже
- * не принимает кадры, но ещё жив. Каждая функция остановки безопасна и без своей пары: после неудачного
- * старта общий код зовёт их все.
+ * Order: hal_vi_start → hal_venc_create → hal_venc_start → frames → hal_venc_stop → hal_venc_destroy →
+ * hal_vi_stop. Start is separated from creation because frames accumulate after it, and they are taken by a thread that
+ * must be about to start by this time; stop is separate because the overlay is removed from an encoder that no longer
+ * accepts frames but is still alive. Each stop function is safe even without its counterpart: after a failed
+ * start the common code calls all of them.
  */
-int hal_venc_create(struct pipe *p);    /* канал кодера и связь захвата с ним */
-int hal_venc_start(struct pipe *p);     /* кадры пошли */
+int hal_venc_create(struct pipe *p);    /* encoder channel and the binding of capture to it */
+int hal_venc_start(struct pipe *p);     /* frames are flowing */
 void hal_venc_stop(struct pipe *p);
 void hal_venc_destroy(struct pipe *p);
 
-/* SPS/PPS готового кодера (Annex-B): в заголовок файла, в RTSP и WebRTC. Зовётся после hal_venc_start; платформа,
- * которая узнаёт их только из первого ключевого кадра, ждёт его там же. Буфер принадлежит HAL и живёт до
- * hal_venc_destroy. -1 — заголовка (ещё) нет. */
+/* SPS/PPS of the ready encoder (Annex-B): for the file header, RTSP and WebRTC. Called after hal_venc_start; a platform
+ * that learns them only from the first keyframe waits for it right there. The buffer belongs to the HAL and lives until
+ * hal_venc_destroy. -1 — no header (yet). */
 int hal_venc_header(const struct pipe *p, const void **data, unsigned *len);
 
-/* Один кадр из кодера. Блокирующий, с таймаутом; кадр состоит максимум из двух кусков
- * (кольцевой буфер мог завернуться), b == NULL — кусок один. SPS и PPS в кадр не входят, даже если кодер
- * шлёт их в потоке: перед ключевым кадром их ставит получатель, взяв у hal_venc_header.
- *   1  — кадр получен
- *   0  — таймаут, кадра нет (не ошибка)
- *  -1  — сбой кодера
- * Полученный кадр обязательно вернуть hal_venc_release. */
+/* One frame from the encoder. Blocking, with a timeout; a frame consists of at most two pieces
+ * (the ring buffer may have wrapped), b == NULL — there is one piece. SPS and PPS are not part of the frame, even if the encoder
+ * sends them in the stream: the receiver puts them before a keyframe, taking them from hal_venc_header.
+ *   1  — frame received
+ *   0  — timeout, no frame (not an error)
+ *  -1  — encoder failure
+ * A received frame must be returned with hal_venc_release. */
 struct hal_frame {
     const void *a; unsigned la;
     const void *b; unsigned lb;
-    uint64_t pts_us;                    /* часы платформы: у Allwinner — монотонные, у Fullhan — свои, с уходом */
-    int key;                            /* ключевой кадр (IDR) */
-    void *priv;                         /* HAL кладёт сюда своё; общий код не трогает */
+    uint64_t pts_us;                    /* platform clock: monotonic on Allwinner, own and drifting on Fullhan */
+    int key;                            /* keyframe (IDR) */
+    void *priv;                         /* the HAL puts its own data here; the common code does not touch it */
 };
 int hal_venc_get(struct pipe *p, struct hal_frame *f, int timeout_ms);
 void hal_venc_release(struct pipe *p, struct hal_frame *f);
 
-int hal_venc_request_idr(struct pipe *p);           /* следующий кадр — ключевой */
-int hal_venc_set_bitrate(struct pipe *p, int kbps); /* на ходу; -1 — платформа не умеет */
+int hal_venc_request_idr(struct pipe *p);           /* the next frame is a keyframe */
+int hal_venc_set_bitrate(struct pipe *p, int kbps); /* on the fly; -1 — the platform cannot */
 
-/* ---------- состояние ---------- */
+/* ---------- state ---------- */
 
-/* Дописать в открытый объект /tmp/vrec.json свои ключи (json_obj, json_int, ...). Зовётся из любого потока. */
+/* Append own keys to the open /tmp/vrec.json object (json_obj, json_int, ...). Called from any thread. */
 void hal_video_json(struct json *j);
 
-/* ---------- снимок JPEG ---------- */
+/* ---------- JPEG snapshot ---------- */
 
-/* Свежий кадр конвейера в JPEG, как в видео: с поворотом, зумом и наложением. Зовёт только поток фото, пока
- * конвейер работает; потоку кодера не мешает.
- *   width — нужная ширина, 0 — полный кадр. HAL берёт ближайший размер, который умеет, не уже width; что
- *           получилось — в s->w, s->h.
+/* Fresh pipeline frame as JPEG, same as in video: with rotation, zoom and overlay. Called only by the photo thread while
+ * the pipeline is running; does not disturb the encoder thread.
+ *   width — desired width, 0 — full frame. The HAL takes the nearest size it can do, not narrower than width; what
+ *           came out is in s->w, s->h.
  *   quality 1..100.
- * 0 — снимок готов, данные живут до hal_snap_release (вернуть обязательно, следующий снимок — после него);
- * -1 — не вышло, возвращать нечего. */
+ * 0 — the snapshot is ready, data lives until hal_snap_release (must be returned, the next snapshot comes after that);
+ * -1 — failed, nothing to return. */
 struct hal_snap {
     const void *data;
     unsigned len;

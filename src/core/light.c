@@ -1,10 +1,10 @@
 /*
- * light.c — подсветка (ROADMAP_SD 5.10, 5.30, 5.31): режимы, автомат день/ночь по датчику освещённости, белый по
- * движению; команды из /tmp/vrec.light (после SIGUSR2).
+ * light.c — illumination (ROADMAP_SD 5.10, 5.30, 5.31): modes, day/night state machine by the light sensor, white on
+ * motion; commands from /tmp/vrec.light (after SIGUSR2).
  *
- * Чем это делается на железе — в hal_light.h: импульс IR-cut, ИК-светодиоды, белый, датчик. Чёрно-белый профиль —
- * hal_isp_load_cfg. Белый по движению (white_auto) требует FEAT_MOTION: без карты движения режим ведёт себя как
- * ir_mono, белый в нём зажигается только вручную.
+ * What this is done with in hardware is in hal_light.h: IR-cut pulse, IR LEDs, white, sensor. The black-and-white profile —
+ * hal_isp_load_cfg. White on motion (white_auto) requires FEAT_MOTION: without a motion map the mode behaves like
+ * ir_mono, white in it is lit only manually.
  */
 #define LOG_TAG "vrec"
 #include <stdio.h>
@@ -18,8 +18,8 @@
 #include "hal/hal_video.h"
 
 volatile sig_atomic_t g_light_cmd;
-int ir_hw_mode = IR_OFF;                /* режим ИК на железе и в ISP (light_apply) */
-static int hw_ok;                       /* hal_light_init прошёл */
+int ir_hw_mode = IR_OFF;                /* IR mode in hardware and in ISP (light_apply) */
+static int hw_ok;                       /* hal_light_init succeeded */
 
 const char *const LIGHT_MODES[] = { "off", "ir_mono", "white", "white_night", "white_auto" };
 
@@ -31,16 +31,16 @@ int light_mode_idx(const char *m)
     return -1;
 }
 
-/* ---------- ИК: подсветка, IR-cut, профиль ISP (ROADMAP_SD 5.10) ---------- */
+/* ---------- IR: illumination, IR-cut, ISP profile (ROADMAP_SD 5.10) ---------- */
 
 static const char *ir_name(int mode)
 {
     return mode == IR_MONO ? "on, mono" : "off";
 }
 
-/* Подсветка и фильтр. Днём: сначала подсветку выключить, потом поставить фильтр; ночью — наоборот. */
-/* Щелчок соленоида IR-cut — громче голоса (ROADMAP_SD 5.20, шаг 0): звук на время импульса глушится.
- * Окно открывается до переключения (кадры PCM обрабатываются по ходу импульса) и закрывается после него. */
+/* Illumination and filter. By day: first turn the illumination off, then put the filter in; at night the other way round. */
+/* The click of the IR-cut solenoid is louder than a voice (ROADMAP_SD 5.20, step 0): sound is muted for the pulse.
+ * The window opens before switching (PCM frames are processed while the pulse goes) and closes after it. */
 #define IRCUT_MUTE_PRE_US  50000ULL
 #define IRCUT_MUTE_POST_US 200000ULL
 
@@ -61,44 +61,44 @@ static void ir_hw(int mode)
         rc ? ", with errors" : "");
 }
 
-/* ---------- Подсветка: режимы, день/ночь, белый свет (ROADMAP_SD 5.30, 5.31) ---------- */
+/* ---------- Illumination: modes, day/night, white light (ROADMAP_SD 5.30, 5.31) ---------- */
 
 #define LIGHT_CMD "/tmp/vrec.light"
-#define LIGHT_SETTLE 4.0                /* с после переключения ламп: датчик и детектор движения не судят */
-/* Белый засвечивает датчик до потолка (hal_light_sensor_sat; столько же он даёт в светлой комнате): с ним утро не увидеть.
- * Поэтому при белом от режима «ночью» раз в LIGHT_PROBE_SEC он гаснет на LIGHT_PROBE_OFF с и датчик читается
- * чистым; день — два таких замера подряд не ниже light_day.
- * Так же проверяется ИК, когда датчик показывает день, а за вычетом прибавки от лампы (offset) выходит ночь. Прибавка
- * меряется один раз, и свет, изменившийся в эти секунды, попадает в неё; при потолке датчика вычитать её и вовсе
- * нельзя. Без замера камера осталась бы в ночи навсегда. Замер даёт верную прибавку, а день дальше признаёт обычная
- * выдержка light_hold; повторяется он, только если датчик в потолке: ниже потолка измеренная прибавка верна и дальше. */
+#define LIGHT_SETTLE 4.0                /* s after switching the lamps: the sensor and motion detector do not judge */
+/* White light saturates the sensor to the ceiling (hal_light_sensor_sat; it gives as much in a bright room): with it morning cannot be seen.
+ * So with white on from the mode "at night", once every LIGHT_PROBE_SEC it goes out for LIGHT_PROBE_OFF s and the sensor is read
+ * clean; day is two such measurements in a row not below light_day.
+ * IR is checked the same way when the sensor shows day but, minus the lamp's contribution (offset), it comes out as night. The contribution
+ * is measured once, and light that changed during those seconds gets into it; with the sensor at the ceiling it cannot be subtracted
+ * at all. Without the measurement the camera would stay in night forever. The measurement gives the correct contribution, and day is then recognised by the usual
+ * light_hold delay; it is repeated only if the sensor is at the ceiling: below the ceiling the measured contribution remains correct. */
 #define LIGHT_PROBE_SEC 300
 #define LIGHT_PROBE_OFF 1.5
-#define PTZ_MOTION_GRACE 3.0            /* с после хода PTZ: кодер ещё видит сдвиг кадра */
+#define PTZ_MOTION_GRACE 3.0            /* s after a PTZ move: the encoder still sees the frame shift */
 
 static struct {
-    int mode;                           /* L_* из cfg.light */
-    int force;                          /* -1 — день/ночь по датчику, 0 — день, 1 — ночь (API, не сохраняется) */
+    int mode;                           /* L_* from cfg.light */
+    int force;                          /* -1 — day/night by sensor, 0 — day, 1 — night (API, not saved) */
     int night;
-    int adc_ok, adc, amb, offset;       /* датчик; освещённость без своей лампы (adc - offset); прибавка от лампы */
-    int pre_adc;                        /* датчик до переключения ламп, -1 — нет: offset уточняется после LIGHT_SETTLE */
-    int offset_clean;                   /* offset измерен с погашенной лампой, а не по скачку при включении */
+    int adc_ok, adc, amb, offset;       /* sensor; light level without own lamp (adc - offset); contribution of the lamp */
+    int pre_adc;                        /* sensor before switching the lamps, -1 — none: offset is refined after LIGHT_SETTLE */
+    int offset_clean;                   /* offset was measured with the lamp off, not by the jump at switch-on */
     double cand_t, settle_until, adc_t;
-    int white_on, bright;               /* белый на железе */
-    double manual_until;                /* ручное включение: > 0 — до этого времени, -1 — до выключения, 0 — нет */
-    double auto_until;                  /* white_auto: свет по движению до этого времени */
-    double probe_next, probe_until;     /* раньше не мерить; > 0 — лампа погашена на замер до этого времени */
-    int probe_day, probe_adc;           /* белый: замеров подряд не ниже light_day; датчик с лампой перед замером */
-    double ptz_t;                       /* когда PTZ последний раз ехал */
+    int white_on, bright;               /* white in hardware */
+    double manual_until;                /* manual on: > 0 — until this time, -1 — until turned off, 0 — none */
+    double auto_until;                  /* white_auto: light on motion until this time */
+    double probe_next, probe_until;     /* do not measure earlier; > 0 — the lamp is off for a measurement until this time */
+    int probe_day, probe_adc;           /* white: measurements in a row not below light_day; sensor with the lamp before the measurement */
+    double ptz_t;                       /* when PTZ last moved */
     unsigned long motion_count;
-    int def_night, def_day, def_hold;   /* пороги и выдержка платы (board_defaults), до vrec.conf */
+    int def_night, def_day, def_hold;   /* board thresholds and delays (board_defaults), before vrec.conf */
 } L = { .force = -1, .pre_adc = -1 };
 
-/* Детектор движения для подсветки: карта hal_motion основного канала (record.c), итог забирает главный поток.
- * Сетка — MS_COLS × MS_ROWS, та же, что у зон (zones.c). */
+/* Motion detector for illumination: the hal_motion map of the main channel (record.c), the main thread takes the result.
+ * The grid is MS_COLS × MS_ROWS, the same as for zones (zones.c). */
 static volatile int g_motion, g_motion_regions;
 
-/* Поток кодера основного канала, после каждого не ключевого кадра: ячеек с движением n; moving — движение есть. */
+/* Encoder thread of the main channel, after each non-key frame: n cells with motion; moving — there is motion. */
 void light_motion(int n, int moving)
 {
     g_motion_regions = n;
@@ -106,7 +106,7 @@ void light_motion(int n, int moving)
         g_motion = 1;
 }
 
-/* Нет железа (hal_light_init не прошёл) — режимы ведутся, но сказать об этом надо один раз, а не на каждую смену. */
+/* No hardware (hal_light_init failed) — modes are still tracked, but this has to be said once, not at every change. */
 static void white_set(int bright)
 {
     if (hal_white_led(bright) && hw_ok)
@@ -120,8 +120,8 @@ static int sensor_read(void)
     return hal_light_sensor(&v) ? -1 : v;
 }
 
-/* Режим ИК на железе и в ISP: железо — только если ИК вкл/выкл поменялось (импульс IR-cut щёлкает),
- * профиль ISP — если поменялись ч/б и цвет. force — железо в любом случае (старт). */
+/* IR mode in hardware and in ISP: hardware only if IR on/off changed (the IR-cut pulse clicks),
+ * ISP profile if b/w and colour changed. force — hardware in any case (start). */
 static void ir_apply(int mode, int force)
 {
     int was_mono = ir_hw_mode == IR_MONO, i;
@@ -135,9 +135,9 @@ static void ir_apply(int mode, int force)
                 hal_isp_load_cfg(&pipes[i], mode);
 }
 
-/* Что должно гореть сейчас — по режиму, дню/ночи, движению и ручному включению — и на железо.
- * Белый и ИК вместе не горят: белый → ИК выкл, фильтр стоит, ISP цветной. Порядок: при включении белого
- * сначала гаснет ИК, при выключении белого сначала гаснет белый. */
+/* What must be lit now — by mode, day/night, motion and manual switch-on — and send it to the hardware.
+ * White and IR are never lit together: white → IR off, filter in place, ISP in colour. Order: when turning white on,
+ * IR goes out first; when turning white off, white goes out first. */
 static void light_apply(int force)
 {
     double t = now_sec();
@@ -145,11 +145,11 @@ static void light_apply(int force)
 
     w = L.manual_until != 0 || m == L_WHITE || (n && (m == L_WHITE_NIGHT || (m == L_WHITE_AUTO && L.auto_until > t)));
     ir = w || !n ? IR_OFF : m == L_IR_MONO || m == L_WHITE_AUTO ? IR_MONO : IR_OFF;
-    bright = m == L_WHITE ? cfg.white_bright : 100;     /* яркость — только у постоянного; по событию и ночью — полная */
+    bright = m == L_WHITE ? cfg.white_bright : 100;     /* brightness applies only to steady light; on event and at night — full */
     if (!force && w == L.white_on && ir == ir_hw_mode && (!w || bright == L.bright))
         return;
     lamps = w != L.white_on || (ir != IR_OFF) != (ir_hw_mode != IR_OFF);
-    if (lamps) {                        /* датчик увидит свою лампу: прибавку уточнить после LIGHT_SETTLE */
+    if (lamps) {                        /* the sensor will see own lamp: refine the contribution after LIGHT_SETTLE */
         L.pre_adc = L.adc_ok ? L.adc : -1;
         L.settle_until = t + LIGHT_SETTLE;
         L.probe_next = w ? t + LIGHT_PROBE_SEC : 0;
@@ -165,20 +165,20 @@ static void light_apply(int force)
             white_set(0);
         ir_apply(ir, force);
     }
-    zones_mute(-1, 3.0);                            /* лампы, фильтр, профиль ISP: картинка меняется сама */
+    zones_mute(-1, 3.0);                            /* lamps, filter, ISP profile: the picture changes by itself */
     if (lamps || force)
         msg("light: %s, %s: white %s, IR %s", LIGHT_MODES[m], n ? "night" : "day",
             w ? (L.manual_until ? "on (manual)" : m == L_WHITE_AUTO ? "on (motion)" : "on") : "off", ir_name(ir));
     L.white_on = w;
     L.bright = w ? bright : 0;
-    if (!w && ir == IR_OFF) {           /* своих ламп нет — датчик чистый */
+    if (!w && ir == IR_OFF) {           /* no own lamps — the sensor is clean */
         L.offset = 0;
         L.pre_adc = -1;
     }
     status_write(NULL);
 }
 
-/* Горящая лампа — на время замера и обратно, в обход light_apply: режим не меняется. */
+/* A lit lamp — off for the measurement and back, bypassing light_apply: the mode does not change. */
 static void lamp_blink(int on)
 {
     if (L.white_on)
@@ -197,7 +197,7 @@ static int probe_due(double t)
            (!L.offset_clean || L.adc >= hal_light_sensor_sat());
 }
 
-/* Главный поток, раз в 200 мс: датчик раз в секунду, смена дня/ночи с выдержкой light_hold, движение, таймеры. */
+/* Main thread, every 200 ms: sensor once a second, day/night change with the light_hold delay, motion, timers. */
 void light_tick(void)
 {
     double t = now_sec();
@@ -225,7 +225,7 @@ void light_tick(void)
         }
         L.amb = L.adc - L.offset;
     }
-    if (L.probe_until > 0) {            /* замер без своей лампы идёт */
+    if (L.probe_until > 0) {            /* a measurement without own lamp is in progress */
         if (t < L.probe_until)
             return;
         L.probe_until = 0;
@@ -245,9 +245,9 @@ void light_tick(void)
                 msg("light: day (two probes without white >= %d)", cfg.light_day);
             }
         }
-        L.pre_adc = -1;                 /* прибавку больше не пересчитывать: от белого датчик засвечен, от ИК — уже измерена */
+        L.pre_adc = -1;                 /* do not recompute the contribution any more: white saturates the sensor, for IR it is already measured */
         L.settle_until = t + LIGHT_SETTLE;
-        zones_mute(-1, 3.0);            /* кадр снова меняется сам: белый возвращается или день (light_apply) */
+        zones_mute(-1, 3.0);            /* the frame changes by itself again: white comes back or day (light_apply) */
         if (L.night)
             lamp_blink(1);
         else
@@ -255,7 +255,7 @@ void light_tick(void)
         return;
     }
     if (probe_due(t)) {
-        zones_mute(-1, LIGHT_PROBE_OFF + 3.0);  /* свет гаснет в обход light_apply: зоны не судят и во время пробы */
+        zones_mute(-1, LIGHT_PROBE_OFF + 3.0);  /* the light goes out bypassing light_apply: zones do not judge during the probe either */
         L.probe_adc = L.adc;
         lamp_blink(0);
         L.probe_until = t + LIGHT_PROBE_OFF;
@@ -296,10 +296,10 @@ void light_tick(void)
     light_apply(0);
 }
 
-/* Старт: день/ночь сразу по датчику (порог — середина между light_night и light_day), лампы — на железо. */
+/* Start: day/night right away by the sensor (threshold — midpoint between light_night and light_day), lamps to hardware. */
 void light_start(void)
 {
-    static struct vrec_cfg def;         /* не на стеке: структура в килобайты */
+    static struct vrec_cfg def;         /* not on the stack: the structure is kilobytes */
     int v;
 
     board_defaults(&def);
@@ -325,8 +325,8 @@ void light_start(void)
 
 void light_json(FILE *f)
 {
-    /* Состояние меняет главный поток без замка, а статус пишут потоки записи и фото: печатать из копии, чтобы поля
-     * одного объекта были сняты в один момент (как было с одним fprintf). */
+    /* The state is changed by the main thread without a lock, while status is written by the recording and photo threads: print from a copy, so that the fields
+     * of one object are taken at one moment (as it was with a single fprintf). */
     __typeof__(L) S = L;
     double t = now_sec(), left = S.manual_until > 0 ? S.manual_until - t : S.auto_until > t ? S.auto_until - t : 0;
     struct json j;
@@ -338,7 +338,7 @@ void light_json(FILE *f)
     json_str_kv(&j, "daynight", S.force < 0 ? "auto" : S.force ? "night" : "day");
     if (S.adc_ok) {
         json_int(&j, "sensor", S.adc);
-    } else {                            /* датчик не читается: sensor — null, последнее значение — в sensor_raw */
+    } else {                            /* the sensor is not readable: sensor is null, the last value is in sensor_raw */
         json_null(&j, "sensor");
         json_int(&j, "sensor_raw", S.adc);
     }
@@ -349,7 +349,7 @@ void light_json(FILE *f)
     json_num(&j, "white_left", left > 0 ? left : 0.0, 0);
     json_str_kv(&j, "white_src", !S.white_on ? "" : S.manual_until ? "manual" : S.mode == L_WHITE_AUTO ? "motion" : "mode");
     json_int(&j, "ir_hw", ir_hw_mode);
-    json_int(&j, "def_night", S.def_night);     /* умолчания платы и потолок датчика — для ползунков страницы */
+    json_int(&j, "def_night", S.def_night);     /* board defaults and the sensor ceiling — for the page sliders */
     json_int(&j, "def_day", S.def_day);
     json_int(&j, "def_hold", S.def_hold);
     json_int(&j, "sensor_max", hal_light_sensor_sat());
@@ -358,11 +358,11 @@ void light_json(FILE *f)
     json_end(&j);
 }
 
-/* /tmp/vrec.light (после SIGUSR2), главный поток. Слова key=value через пробел:
- *   mode=off|ir_mono|white|white_night|white_auto   daynight=auto|day|night (не сохраняется)
- *   white=1 [sec=N] — зажечь вручную (sec=0 — до выключения): 100 %, в режиме white — как горит, white_bright;
- *   white=0 — погасить ручное и по движению
- *   white_bright= white_sec= light_night= light_day= light_hold= motion_min= — настройки (HTTP API пишет их и в vrec.conf) */
+/* /tmp/vrec.light (after SIGUSR2), main thread. key=value words separated by spaces:
+ *   mode=off|ir_mono|white|white_night|white_auto   daynight=auto|day|night (not saved)
+ *   white=1 [sec=N] — light manually (sec=0 — until turned off): 100 %, in white mode as it is lit, white_bright;
+ *   white=0 — turn off the manual and on-motion light
+ *   white_bright= white_sec= light_night= light_day= light_hold= motion_min= — settings (the HTTP API writes them to vrec.conf too) */
 void light_command(void)
 {
     char buf[256] = "", *t, *v, *save = NULL;
@@ -398,7 +398,7 @@ void light_command(void)
         else if (!strcmp(t, "white_sec") && iv >= 1 && iv <= 3600)
             cfg.white_sec = iv;
         else if (!strcmp(t, "light_night") && iv >= 0 && iv <= 4095)
-            nn = iv;                    /* пару проверяем после цикла: порядок слов не важен */
+            nn = iv;                    /* check the pair after the loop: the word order does not matter */
         else if (!strcmp(t, "light_day") && iv >= 0 && iv <= 4095)
             dd = iv;
         else if (!strcmp(t, "light_hold") && iv >= 1 && iv <= 600)
@@ -427,8 +427,8 @@ void light_command(void)
     status_write(NULL);
 }
 
-/* При выходе vrec: лампы сами не гаснут. Фильтр остаётся, где стоял: его поставит следующий запуск.
- * Зовётся и из main, и через atexit: повторный hal_light_deinit безопасен. */
+/* When vrec exits: the lamps do not go out by themselves. The filter stays where it was: the next run will set it.
+ * Called both from main and via atexit: a repeated hal_light_deinit is safe. */
 void light_stop(void)
 {
     hal_light_deinit();

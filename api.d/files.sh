@@ -1,10 +1,10 @@
-# cgi-bin/api: storage, files, files/days, files/delete, file. Подключается из api (use files), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: storage, files, files/days, files/delete, file. Sourced from api (use files), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-STORECMD=/tmp/vrec.store        # store.c в vrec: настройки раздела на ходу, rescan=1 — пересчёт с карты (5.33)
+STORECMD=/tmp/vrec.store        # store.c in vrec: partition settings on the fly, rescan=1 — recount from the card (5.33)
 
-# GET — состояние раздела; POST ?min_free_mb=&min_free_pct=&max_rec_mb=&keep_days=&full_policy=oldest|all|stop|photo —
-# в vrec.conf (проверка — vrec -T) и в работающий vrec без перезапуска (через $STORECMD, применится за ~5 с).
+# GET — partition state; POST ?min_free_mb=&min_free_pct=&max_rec_mb=&keep_days=&full_policy=oldest|all|stop|photo —
+# into vrec.conf (check — vrec -T) and into the running vrec without a restart (via $STORECMD, applies within ~5 s).
 do_storage() {
     pid=$(app_pid)
     if [ "$REQUEST_METHOD" = GET ]; then
@@ -27,7 +27,7 @@ do_storage() {
     done
     [ -s $TMP.set ] || fail 400 "need min_free_mb, min_free_pct, max_rec_mb, keep_days or full_policy"
     lock
-    conf_write                          # диапазоны проверяет vrec -T
+    conf_write                          # ranges are checked by vrec -T
     : > $TMP.live
     for k in $keys; do
         live_val $k
@@ -41,14 +41,14 @@ do_storage() {
     reply 200 "{\"ok\":true,\"changed\":$changed,\"applied\":$applied}"
 }
 
-# POST files/delete?what=all|video|photo & (from=&to= | undated=1 | all=1) [&dry=1] — удалить свои записи (5.33):
-# за период (ГГГГММДД[ччмм[сс]], как в GET files), без времени (имена до 2023 — сняты до установки часов) или все.
-# Файлы, которые vrec пишет сейчас, не трогаются. С миниатюрами. dry=1 — только посчитать. Ответ: videos, photos, mb.
+# POST files/delete?what=all|video|photo & (from=&to= | undated=1 | all=1) [&dry=1] — delete own recordings (5.33):
+# for a period (YYYYMMDD[hhmm[ss]], as in GET files), without a time (names before 2023 — taken before the clock was set) or all.
+# Files that vrec is writing now are not touched. With thumbnails. dry=1 — only count. Reply: videos, photos, mb.
 do_delete() {
     need POST
     read_params
     rec_dir
-    if name=$(param name); then                 # один файл: name=video/<день>/<файл>|photo/<день>/<файл>
+    if name=$(param name); then                 # a single file: name=video/<day>/<file>|photo/<day>/<file>
         echo "$name" | grep -qE '^(video/[0-9]{8}/[0-9]{8}_[0-9]{6}[a-z0-9_]*[.](ts|h264)|photo/[0-9]{8}/[0-9]{6}[a-z0-9_]*[.]jpg)$' ||
             fail 400 "bad name"
         f=$REC/$name
@@ -60,7 +60,7 @@ do_delete() {
         mb=$(ls -ln "$f" | awk '{ printf "%.1f", $5 / 1048576 }')
         rm -f "$f" || fail 500 "cannot delete $name"
         rm -f "$t"
-        rmdir "${f%/*}" "${t%/*}" 2>/dev/null   # день опустел — убрать каталоги дня
+        rmdir "${f%/*}" "${t%/*}" 2>/dev/null   # the day became empty — remove the day directories
         sync
         [ -n "$(vrec_status "$(app_pid)")" ] && echo rescan=1 >> $STORECMD
         case "$name" in video/*) v=1 p=0 ;; *) v=0 p=1 ;; esac
@@ -78,11 +78,11 @@ do_delete() {
         done
     fi
     dry=$(param dry) || dry=0
-    # открытые сейчас файлы — из /tmp/vrec.json ("file":"<путь>" у конвейеров). Пустая строка первой: файл не пустой,
-    # иначе NR == FNR и на списке удаления — всё ушло бы в «открытые»
+    # currently open files — from /tmp/vrec.json ("file":"<path>" of the pipelines). An empty line first: the file is not empty,
+    # otherwise NR == FNR on the deletion list too — everything would go into the "open" ones
     { echo; vrec_status "$(app_pid)" | jf -e '@.file' -e '@.gun.file' | grep .; } > $TMP.open
     : > $TMP.del
-    # ls -ln — только каталогов дней периода (stat каждого файла; см. names)
+    # ls -ln — only of the day directories of the period (stat of every file; see names)
     d0=${FROM:0:8} d1=${TO:0:8}
     for k in video photo; do
         [ $what = all ] || [ $what = $k ] || continue
@@ -95,62 +95,62 @@ do_delete() {
                 awk -v t=${k%${k#?}} -v d="$REC/$k/$d" '{ print t, d "/" $1, $2 }' >> $TMP.del
         done
     done
-    # без открытых
+    # without the open ones
     awk 'NR == FNR { o[$0] = 1; next } !($2 in o)' $TMP.open $TMP.del > $TMP.del2
     skipped=$(($(wc -l < $TMP.del) - $(wc -l < $TMP.del2)))
     sum=$(awk '{ n[$1]++; b += $3 } END { printf "\"videos\":%d,\"photos\":%d,\"mb\":%.1f", n["v"], n["p"], b / 1048576 }' $TMP.del2)
     [ "$dry" = 1 ] && reply 200 "{\"ok\":true,\"dry\":true,$sum,\"skipped_open\":$skipped}"
     lock
-    # файл и его миниатюра: video/<день>/<имя>.ts → thumb/video/<день>/<имя>.jpg, photo/<день>/<имя> → thumb/photo/<день>/<имя>
+    # a file and its thumbnail: video/<day>/<name>.ts → thumb/video/<day>/<name>.jpg, photo/<day>/<name> → thumb/photo/<day>/<name>
     awk -v r="$REC" '{ f = $2; print f; t = f; sub("^" r "/", r "/thumb/", t); if ($1 == "v") sub(/[.][a-z0-9]+$/, ".jpg", t); print t }' \
         $TMP.del2 | xargs -r rm -f
-    for k in video photo; do                    # пустые дни
+    for k in video photo; do                    # empty days
         rec_days $k
         for d in $DAYS; do rmdir "$REC/$k/$d" "$REC/thumb/$k/$d" 2>/dev/null; done
     done
     sync
-    [ -n "$(vrec_status "$(app_pid)")" ] && echo rescan=1 >> $STORECMD   # store пересчитает раздел за ~5 с
+    [ -n "$(vrec_status "$(app_pid)")" ] && echo rescan=1 >> $STORECMD   # store will recount the partition in ~5 s
     reply 200 "{\"ok\":true,\"dry\":false,$sum,\"skipped_open\":$skipped}"
 }
 
 RE_VIDEO='^[0-9]{8}_[0-9]{6}[a-z0-9_]*[.](ts|h264)$'
 RE_PHOTO='^[0-9]{6}[a-z0-9_]*[.]jpg$'
 
-rec_dir() {     # точка монтирования раздела записей или ошибка 409
+rec_dir() {     # recordings partition mount point or error 409
     REC=
     read -r REC < /tmp/rec.ready 2>/dev/null
     [ -n "$REC" ] && [ -d "$REC" ] || fail 409 "recordings partition is not mounted"
 }
 
-# Период (5.33): FROM, TO — ГГГГММДДччммсс включительно; ключ файла — время из имени: у видео ГГГГММДД_ччммсс…,
-# у фото ГГГГММДД (каталог дня, $kp) + ччммсс…. И видео, и фото лежат по каталогам дней: <раздел>/video|photo/ГГГГММДД/
+# Period (5.33): FROM, TO — YYYYMMDDhhmmss inclusive; the file key is the time from the name: for video YYYYMMDD_hhmmss…,
+# for photos YYYYMMDD (day directory, $kp) + hhmmss…. Both video and photos lie in day directories: <partition>/video|photo/YYYYMMDD/
 FROM=0 TO=99999999999999
 KEYF='$NF ~ /@RE@/ { k = kp != "" ? kp substr($NF, 1, 6) : substr($NF, 1, 8) substr($NF, 10, 6); if (k >= from && k <= to) print $NF, $5 }'
 D8='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
 
-# re_awk <программа с /@RE@/> <регулярка> → программа с регуляркой в тексте. busybox awk компилирует регулярку
-# из переменной (-v re=, $0 ~ re) заново на каждой строке: 800 имён фото — 1 с вместо 0,08 (5.6).
+# re_awk <program with /@RE@/> <regex> → program with the regex in the text. busybox awk compiles a regex
+# from a variable (-v re=, $0 ~ re) anew on every line: 800 photo names — 1 s instead of 0.08 (5.6).
 re_awk() { printf '%s%s%s\n' "${1%%@RE@*}" "$2" "${1#*@RE@}"; }
 
-# names <каталог> [приставка] — имена файлов каталога по строке, по возрастанию, без stat: глоб читает только сам
-# каталог. ls (и без -l) делает stat каждого имени, а vfat ищет имя перебором каталога: 3100 видео при 60 МБ памяти —
-# 32 с на холодную, глоб — 0,15 с. Пустой каталог даёт строку "<приставка>*" — регулярки имён её не пропускают.
+# names <directory> [prefix] — file names of a directory one per line, ascending, without stat: a glob reads only the
+# directory itself. ls (even without -l) does a stat of every name, and vfat looks a name up by scanning the directory: 3100 videos with 60 MB of memory —
+# 32 s cold, a glob — 0.15 s. An empty directory gives the line "<prefix>*" — the name regexes do not let it through.
 names() { ( cd "$1" 2>/dev/null && printf "$2%s\n" * ); }
 
-# dirs_names <каталог>… — names каталогов дней подряд, перед каждым заголовок "<каталог>:", как у ls нескольких каталогов
+# dirs_names <directory>… — names of the day directories in a row, each preceded by a header "<directory>:", as with ls of several directories
 dirs_names() { for d; do echo "$d:"; names "$d"; done; }
 
-rec_days() {    # rec_days video|photo → $DAYS: каталоги дней (ГГГГММДД) по возрастанию
+rec_days() {    # rec_days video|photo → $DAYS: day directories (YYYYMMDD) ascending
     DAYS=
     for d in $(names "$REC/$1"); do
         case "$d" in $D8) DAYS="$DAYS $d" ;; esac
     done
 }
 
-# Список одним проходом (5.6: раньше — два ls и по 5–6 процессов на каталог, до 3 с и 1 МБ). Вход — dirs_names
-# каталогов дней (перед каждым — заголовок "<путь>/ГГГГММДД:"). Имена идут по возрастанию, то есть по времени. Выход: первая строка — сколько
-# файлов в периоде FROM..TO, дальше страница — "<имя от раздела>", новые первыми, первые off пропущены. Размеры —
-# потом и только у страницы (stat на vfat дорог, см. names). В памяти только последние off + lim имён (кольцо m = off + lim + 1).
+# The list in one pass (5.6: before — two ls and 5–6 processes per directory, up to 3 s and 1 MB). Input — dirs_names of
+# the day directories (each preceded by a header "<path>/YYYYMMDD:"). Names go ascending, that is, by time. Output: the first line is how many
+# files are in the period FROM..TO, then the page — "<name from the partition>", newest first, the first off skipped. Sizes come
+# later and only for the page (stat on vfat is expensive, see names). In memory only the last off + lim names (ring m = off + lim + 1).
 LIST_AWK='/^\/.*:$/ { day = $0; sub(/:$/, "", day); sub(/.*\//, "", day); next }
 $NF ~ /@RE@/ {
     if (photo) { k = day substr($NF, 1, 6); p = "photo/" day "/" } else { k = substr($NF, 1, 8) substr($NF, 10, 6); p = "video/" day "/" }
@@ -159,7 +159,7 @@ $NF ~ /@RE@/ {
 }
 END { print n + 0; for (i = n - off; i > n - off - lim && i > 0; i--) print r[i % m] }'
 
-# Сколько видео и фото по дням: одним awk на вид, без процесса на каждый день.
+# How many videos and photos per day: one awk per kind, without a process per day.
 files_days() {
     rec_days video
     dirs=
@@ -178,10 +178,10 @@ files_days() {
     reply 200 "{\"ok\":true,\"video\":{$v},\"photo\":{$ph}}"
 }
 
-# GET files: страницы — offset (сколько самых новых пропустить), total — всего в выборке; период — from, to
-# (ГГГГММДД[ччмм[сс]], включительно; day=ГГГГММДД — один день). GET files/days — сколько видео и фото по дням.
-# thumb — есть миниатюра thumb/<имя с .jpg>, страница берёт её как /rec/thumb/<имя .jpg>. Каталоги — только чтением
-# имён (names); размеры (ls -ln) и миниатюры — только у файлов страницы.
+# GET files: pages — offset (how many of the newest to skip), total — total in the selection; period — from, to
+# (YYYYMMDD[hhmm[ss]], inclusive; day=YYYYMMDD — a single day). GET files/days — how many videos and photos per day.
+# thumb — there is a thumbnail thumb/<name with .jpg>, the page takes it as /rec/thumb/<name .jpg>. Directories — only by reading
+# names (names); sizes (ls -ln) and thumbnails — only for the files of the page.
 do_files() {
     need GET
     read_params
@@ -212,7 +212,7 @@ do_files() {
     rec_days $dir
     d0=${FROM:0:8} d1=${TO:0:8}
     for d in $DAYS; do
-        dl="\"$d\"${dl:+,$dl}"              # все дни, новые первыми
+        dl="\"$d\"${dl:+,$dl}"              # all days, newest first
         [ "$d" -ge "$d0" ] && [ "$d" -le "$d1" ] || continue
         dirs="$dirs $REC/$dir/$d"
     done
@@ -225,8 +225,8 @@ do_files() {
         read -r total < $TMP.pg
         pg=$(awk -v r="$REC" 'NR > 1 { printf " %s/%s", r, $0 }' $TMP.pg)
         if [ -n "$pg" ]; then
-            ls -ln $pg 2>/dev/null > $TMP.sz            # файл мог уйти между чтением каталога и stat — размер 0
-            # миниатюры страницы: имена каталогов миниатюр дней страницы, "video/<день>/<имя>.jpg" | "photo/<день>/<имя>"
+            ls -ln $pg 2>/dev/null > $TMP.sz            # the file may have gone between reading the directory and stat — size 0
+            # thumbnails of the page: names from the thumbnail directories of the page's days, "video/<day>/<name>.jpg" | "photo/<day>/<name>"
             for d in $(awk -F/ 'NR > 1 && $2 != p { print p = $2 }' $TMP.pg); do
                 names "$REC/thumb/$dir/$d" "$dir/$d/"
             done > $TMP.th

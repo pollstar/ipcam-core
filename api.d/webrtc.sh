@@ -1,11 +1,11 @@
-# cgi-bin/api: webrtc. Подключается из api (use webrtc), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: webrtc. Sourced from api (use webrtc), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-qparam() {      # qparam <имя> → значение из строки запроса без декодирования (для простых значений)
+qparam() {      # qparam <name> → value from the query string without decoding (for simple values)
     printf '%s\n' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
 }
 
-do_webrtc() {   # SDP не форма: тело читаем сами, read_params не зовём
+do_webrtc() {   # SDP is not a form: we read the body ourselves, do not call read_params
     case "$REQUEST_METHOD" in POST|DELETE) ;; *) fail 405 "use POST (offer, close=) or DELETE" ;; esac
     sess=$(qparam close)
     if [ -n "$sess" ] || [ "$REQUEST_METHOD" = DELETE ]; then
@@ -24,7 +24,7 @@ do_webrtc() {   # SDP не форма: тело читаем сами, read_para
     { echo "src=$src"; head -c "$CONTENT_LENGTH"; } > $WEBRTC/$id.otmp && mv -f $WEBRTC/$id.otmp $WEBRTC/$id.offer ||
         fail 500 "cannot write $WEBRTC"
     i=0
-    while [ ! -f $WEBRTC/$id.answer ] && [ $i -lt 100 ]; do  # ответ ~10–50 мс
+    while [ ! -f $WEBRTC/$id.answer ] && [ $i -lt 100 ]; do  # response ~10–50 ms
         sleep 0.05
         i=$((i + 1))
     done

@@ -1,19 +1,19 @@
 /*
- * ring.c — кольцо кадров кодера конвейера (ROADMAP_SD 5.45): одна копия кадра из буфера кодера, потребители
- * (запись в файл с предзаписью; дальше — WebRTC и RTSP) только читают.
+ * ring.c — ring of encoder frames of a pipeline (ROADMAP_SD 5.45): one copy of a frame from the encoder buffer, consumers
+ * (file writing with pre-recording; further on — WebRTC and RTSP) only read.
  *
- * Два кольца: байтовое под данные и кольцо описателей (смещение, длина, PTS, ключевой), описатель кадра seq —
- * в ячейке seq % nd. Кадр всегда лежит одним куском: не помещается до конца буфера — пишется с начала, остаток
- * до конца пустует до следующего круга. Живые кадры — номера [tail, head). Новый кадр вытесняет с хвоста те,
- * на чьи байты или чью ячейку описателя он ложится; читателей кольцо не ждёт: запись в файл не должна стоять
- * из-за медленного сетевого клиента.
+ * Two rings: a byte ring for data and a ring of descriptors (offset, length, PTS, keyframe), the descriptor of frame seq is
+ * in cell seq % nd. A frame always lies in one piece: if it does not fit before the end of the buffer, it is written from the start, the rest
+ * up to the end stays empty until the next lap. Live frames are numbers [tail, head). A new frame pushes out from the tail those
+ * onto whose bytes or descriptor cell it lands; the ring does not wait for readers: file writing must not stall
+ * because of a slow network client.
  *
- * Потоки: писатель один. head и tail меняет только он, читатели из других потоков читают их атомарно.
- * Писатель сначала двигает tail, потом затирает байты и описатель, head двигает после записи — поэтому
- * читатель, у которого после работы с кадром всё ещё seq >= tail, читал целый кадр (ring_valid).
- * Кадры и описатели адресуются смещениями и номерами, но сама struct ring хранит указатели на свои два
- * буфера и отдаёт читателям указатель на кадр: для общей памяти (шаг 5) её ещё надо разложить одним блоком
- * (заголовок, описатели, данные) и отдавать смещения.
+ * Threads: there is one writer. Only it changes head and tail, readers from other threads read them atomically.
+ * The writer first moves tail, then overwrites bytes and descriptor, and moves head after writing — so
+ * a reader that after working with a frame still has seq >= tail read a whole frame (ring_valid).
+ * Frames and descriptors are addressed by offsets and numbers, but struct ring itself keeps pointers to its two
+ * buffers and gives readers a pointer to the frame: for shared memory (step 5) it still has to be laid out as one block
+ * (header, descriptors, data) and hand out offsets.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -30,8 +30,8 @@ struct ring {
     uint8_t *buf;
     struct desc *d;
     unsigned cap, nd;
-    unsigned wpos;                      /* конец последнего записанного кадра; писатель */
-    int wait_key;                       /* кадр потерян: до ключевого кадры не принимаются; писатель */
+    unsigned wpos;                      /* end of the last written frame; writer */
+    int wait_key;                       /* a frame was lost: frames are not accepted until a keyframe; writer */
     uint64_t head, tail;
 };
 
@@ -97,12 +97,12 @@ int ring_put(struct ring *r, const void *a, unsigned la, const void *b, unsigned
         return 1;
     r->wait_key = 0;
 
-    if (len > r->cap - off) {           /* до конца не помещается: с начала, кадры в остатке уходят */
+    if (len > r->cap - off) {           /* does not fit before the end: from the start, the frames in the remainder go */
         while (tail < head && r->d[tail % r->nd].off >= off)
             tail++;
         off = 0;
     }
-    /* Кадры прошлого круга лежат от wpos вверх по порядку, самый старый — первым. */
+    /* Frames of the previous lap lie from wpos upwards in order, the oldest first. */
     while (tail < head && r->d[tail % r->nd].off >= off && r->d[tail % r->nd].off - off < len)
         tail++;
     if (head - tail >= r->nd)
@@ -135,7 +135,7 @@ uint64_t ring_head(const struct ring *r)
     return load(&r->head);
 }
 
-/* Описатель кадра seq, если кадр жив: читается копия, потом проверяется tail. */
+/* Descriptor of frame seq, if the frame is alive: a copy is read, then tail is checked. */
 static int desc_get(const struct ring *r, uint64_t seq, struct desc *d)
 {
     if (seq >= load(&r->head))
@@ -143,8 +143,8 @@ static int desc_get(const struct ring *r, uint64_t seq, struct desc *d)
     *d = r->d[seq % r->nd];
     if (seq < load(&r->tail))
         return -1;
-    /* Описатель, прочитанный наполовину во время записи, отсеивает проверка tail; границы — на всякий случай:
-     * по ним читатель пойдёт в память. */
+    /* A descriptor half read during a write is filtered out by the tail check; the bounds are just in case:
+     * the reader will go into memory by them. */
     return d->len > r->cap || d->off > r->cap - d->len ? -1 : 1;
 }
 
@@ -173,7 +173,7 @@ uint64_t ring_seek(const struct ring *r, uint64_t pts_from, uint64_t seq_min)
     uint64_t seq = load(&r->head), oldest = RING_NONE;
     struct desc d;
 
-    while (seq > seq_min && desc_get(r, seq - 1, &d) == 1) {    /* от новых к старым */
+    while (seq > seq_min && desc_get(r, seq - 1, &d) == 1) {    /* from new to old */
         seq--;
         if (!d.key)
             continue;

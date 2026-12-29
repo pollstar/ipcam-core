@@ -1,22 +1,22 @@
 /*
- * npu.c — детекция объектов: поток, который гоняет кадры конвейеров через нейроускоритель и решает, что с
- * найденным делать. Модель, подача кадра и разбор выхода — за платой (hal/hal_npu.h), сюда приходят рамки в
- * долях кадра.
+ * npu.c — object detection: a thread that runs pipeline frames through the neural accelerator and decides what to
+ * do with what was found. The model, frame input and output parsing are the board's (hal/hal_npu.h), boxes in
+ * frame fractions come here.
  *
- * Ускоритель один, модель одна на оба конвейера: поток обслуживает их по очереди, каждый не чаще rate раз в секунду.
- * У каждого своё состояние: npu_json(f, src) в /tmp/vrec.json ("npu" — main, "npu_gun" — gun), события
- * vrec_person_event/seen(src), рамки osd_boxes(src) и zones_boxes(src). Лог: «detect: N, класс score@…» /
- * «detect (gun): …» при появлении объектов и «detect: gone» через HOLD_SEC без них.
+ * One accelerator, one model for both pipelines: the thread serves them in turn, each no more often than rate times a second.
+ * Each has its own state: npu_json(f, src) in /tmp/vrec.json ("npu" — main, "npu_gun" — gun), events
+ * vrec_person_event/seen(src), boxes osd_boxes(src) and zones_boxes(src). Log: "detect: N, class score@…" /
+ * "detect (gun): …" when objects appear and "detect: gone" after HOLD_SEC without them.
  *
- * Порог с гистерезисом: сеть зовётся с порогом thr − HYST; пока людей нет, рамки ниже thr отбрасываются (появление —
- * по thr), когда есть — держатся и рамками ниже (около порога 0.50 уверенность человека прыгает 0.45–0.55, и без
- * гистерезиса «person / gone» шли несколько раз в минуту). Фото при появлении (npu_photo) — только если людей не было
- * PHOTO_REARM с: человек, пропавший на несколько секунд, нового фото не даёт.
+ * Threshold with hysteresis: the network is called with threshold thr − HYST; while there are no people, boxes below thr are dropped (appearance —
+ * by thr), while there are, they are held by lower boxes too (near the threshold 0.50 a person's confidence jumps 0.45–0.55, and without
+ * hysteresis "person / gone" went several times a minute). Photo on appearance (npu_photo) — only if there were no people
+ * for PHOTO_REARM s: a person who vanished for a few seconds does not give a new photo.
  *
- * Кадр появления — last_frame[src]. По запросу (файл snaps[].req, так делает GET /cgi-bin/api/npu/frame) после
- * ближайшего прогона пишутся рамки и кадр, запрос удаляется. Кадры — NV12, только картинка сенсора, размер — в "w", "h".
+ * The appearance frame is last_frame[src]. On request (file snaps[].req, that is what GET /cgi-bin/api/npu/frame does), after
+ * the next run the boxes and frame are written and the request is deleted. Frames are NV12, sensor picture only, size in "w", "h".
  *
- * gun можно выключить на ходу (нехватка памяти): npu_drop(1) освобождает его вход до остановки конвейера.
+ * gun can be turned off on the fly (short of memory): npu_drop(1) releases its input before the pipeline stops.
  */
 #define LOG_TAG "vrec"
 #include <pthread.h>
@@ -30,23 +30,23 @@
 #include "hal/hal_npu.h"
 
 #define NSRC 2
-#define FRAME_STILL 0.5         /* с после остановки головы до кадра для редактора масок (как MASK_MOVE_GRACE) */
-#define HOLD_SEC 3.0            /* «gone» — столько секунд подряд без людей */
-#define HYST 0.15f              /* гистерезис: появиться — score >= порога, держаться — >= порога − HYST */
-#define HYST_MIN 0.20f          /* нижний порог удержания не ниже этого */
-#define HYST_IOU 0.3f           /* рамка ниже порога держится, если так перекрыта с рамкой прошлого прогона */
-#define PHOTO_REARM 30.0        /* фото при появлении — только если людей не было столько секунд */
-#define NO_FRAMES_LOG 10.0      /* нет кадров — раз в столько секунд в лог */
-#define MAX_FAILS 5             /* сбоев прогона подряд: дальше ускоритель считаем неработающим */
+#define FRAME_STILL 0.5         /* s after the head stops until the frame for the mask editor (like MASK_MOVE_GRACE) */
+#define HOLD_SEC 3.0            /* "gone" — this many seconds in a row without people */
+#define HYST 0.15f              /* hysteresis: to appear — score >= threshold, to stay — >= threshold − HYST */
+#define HYST_MIN 0.20f          /* the lower hold threshold is not below this */
+#define HYST_IOU 0.3f           /* a box below the threshold is held if it overlaps this much with a box of the previous run */
+#define PHOTO_REARM 30.0        /* photo on appearance — only if there were no people for this many seconds */
+#define NO_FRAMES_LOG 10.0      /* no frames — log once in this many seconds */
+#define MAX_FAILS 5             /* run failures in a row: beyond this the accelerator is considered not working */
 
 static const char *const src_name[NSRC] = { "main", "gun" };
 static const char *const log_tag[NSRC] = { "", " (gun)" };
-/* Кадр последнего появления объектов — для проверки. */
+/* Frame of the last appearance of objects — for checking. */
 static const char *const last_frame[NSRC] = { "/tmp/npu_last.nv12", "/tmp/npu_last_gun.nv12" };
-/* Запрос кадра (HTTP API, файл req): после прогона источника k — boxes и frame. still — кадр для редактора масок
- * (npu/frame?still=1): только снятый, когда голова уже простояла FRAME_STILL с — иначе на нём сцена хода (видео отстаёт
- * от счётчика шагов, как у масок в osd.c), а маску привяжут к положению после хода; не такой — запрос ждёт следующего
- * прогона (API ждёт кадр до 3 с). Свои файлы: обычный запрос (живой просмотр, зоны) в то же время не отдаст ему кадр хода. */
+/* Frame request (HTTP API, file req): after a run of source k — boxes and frame. still — a frame for the mask editor
+ * (npu/frame?still=1): only one taken when the head has already stood for FRAME_STILL s — otherwise it shows the scene of the move (video lags
+ * behind the step counter, as with masks in osd.c), while the mask would be tied to the position after the move; if it is not such a frame, the request waits for the next
+ * run (the API waits for a frame up to 3 s). Own files: a regular request (live view, zones) at the same time would not hand it a mid-move frame. */
 static const struct snap { int k, still; const char *req, *frame, *boxes; } snaps[] = {
     { 0, 0, "/tmp/vrec.npu_snap", "/tmp/npu_frame.nv12", "/tmp/npu_frame.json" },
     { 1, 0, "/tmp/vrec.npu_snap_gun", "/tmp/npu_frame_gun.nv12", "/tmp/npu_frame_gun.json" },
@@ -57,41 +57,41 @@ static struct {
     int rate;
     char model[sizeof(cfg.npu_model)], classes[sizeof(cfg.npu_classes)];
 } c;
-static unsigned char cls_on[HAL_NPU_MAX_CLASS]; /* npu_classes; у модели с одним классом не нужен */
+static unsigned char cls_on[HAL_NPU_MAX_CLASS]; /* npu_classes; not needed for a single-class model */
 static int cls_filter;
 static pthread_t th;
 static int th_on;
 static volatile int stop;
-static volatile int th_running;         /* поток ещё в цикле: npu_drop ждёт его ответа */
+static volatile int th_running;         /* the thread is still in the loop: npu_drop waits for its answer */
 
 struct src {
-    struct pipe *p;                     /* NULL — на этом конвейере не ищем */
+    struct pipe *p;                     /* NULL — we do not search on this pipeline */
     float thr;
-    /* только поток NPU */
+    /* NPU thread only */
     int open, present;
-    int seen_once;                      /* люди уже были (для PHOTO_REARM) */
-    int held_n;                         /* последние непустые рамки — для гистерезиса */
+    int seen_once;                      /* there have been people already (for PHOTO_REARM) */
+    int held_n;                         /* last non-empty boxes — for hysteresis */
     struct hal_npu_box held[HAL_NPU_MAX_BOX];
     double next, no_frames;
     int fails;
-    volatile int drop_req, dropped;     /* npu_drop: освободить вход */
-    /* под mtx — для npu_json */
+    volatile int drop_req, dropped;     /* npu_drop: release the input */
+    /* under mtx — for npu_json */
     const char *state;                  /* off, starting, running, error */
     char error[192];
-    unsigned long runs, events;         /* events — сколько раз люди появлялись */
-    double infer_ms, post_ms;           /* среднее по последним прогонам (экспоненциальное) */
-    double last_run, last_seen;         /* время последнего прогона и последнего человека, now_sec() */
-    int w, h;                           /* кадр прогона */
+    unsigned long runs, events;         /* events — how many times people appeared */
+    double infer_ms, post_ms;           /* average over recent runs (exponential) */
+    double last_run, last_seen;         /* time of the last run and the last person, now_sec() */
+    int w, h;                           /* run frame */
     int n;
     struct hal_npu_box boxes[HAL_NPU_MAX_BOX];
 };
 
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static struct src S[NSRC] = { { .state = "off" }, { .state = "off" } };
-static struct hal_npu_info M;           /* под mtx; classes = 0 — модель не загружена */
-static char (*labels)[HAL_NPU_LABEL_LEN];   /* имена классов: HAL из чужого потока не зовём */
+static struct hal_npu_info M;           /* under mtx; classes = 0 — model not loaded */
+static char (*labels)[HAL_NPU_LABEL_LEN];   /* class names: we do not call the HAL from another thread */
 
-/* Ошибка источника k; k < 0 — общая (модель, ускоритель): у всех заданных. */
+/* Error of source k; k < 0 — general (model, accelerator): for all that are set. */
 static void set_error(int k, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void set_error(int k, const char *fmt, ...)
 {
@@ -120,7 +120,7 @@ static void set_state(int k, const char *state)
     pthread_mutex_unlock(&mtx);
 }
 
-/* Рамки для JSON: [x0, y0, x1, y1, score, "класс"] в долях кадра. */
+/* Boxes for JSON: [x0, y0, x1, y1, score, "class"] in frame fractions. */
 static void boxes_json(struct json *j, const struct hal_npu_box *b, int n)
 {
     json_arr(j, "boxes");
@@ -137,7 +137,7 @@ static void boxes_json(struct json *j, const struct hal_npu_box *b, int n)
     json_arr_end(j);
 }
 
-/* Кадр прогона в файл. Через .tmp и rename: читатель не увидит половину. */
+/* Run frame into a file. Via .tmp and rename: the reader will not see half of it. */
 static void save_frame(int k, const char *path)
 {
     char tmp[64];
@@ -154,7 +154,7 @@ static void save_frame(int k, const char *path)
     file_commit(f, tmp, path);
 }
 
-/* Ответ на запрос кадра sp: сначала рамки, потом кадр (API ждёт появления кадра). */
+/* Answer to frame request sp: boxes first, then the frame (the API waits for the frame to appear). */
 static void snapshot(const struct snap *sp, const struct hal_npu_result *r)
 {
     struct json j;
@@ -179,7 +179,7 @@ static void snapshot(const struct snap *sp, const struct hal_npu_result *r)
         save_frame(sp->k, sp->frame);
 }
 
-/* t0 — до прогона: кадр снят не раньше. */
+/* t0 — before the run: the frame was taken no earlier. */
 static void snapshots(int k, const struct hal_npu_result *r, double t0)
 {
     for (unsigned q = 0; q < sizeof(snaps) / sizeof(snaps[0]); q++) {
@@ -193,7 +193,7 @@ static void snapshots(int k, const struct hal_npu_result *r, double t0)
     }
 }
 
-/* Рамка b перекрыта с одной из последних непустых рамок (пропуск прогона цепочку не рвёт). */
+/* Box b overlaps one of the last non-empty boxes (a skipped run does not break the chain). */
 static int near_prev(const struct src *s, const struct hal_npu_box *b)
 {
     for (int i = 0; i < s->held_n; i++) {
@@ -209,8 +209,8 @@ static int near_prev(const struct src *s, const struct hal_npu_box *b)
     return 0;
 }
 
-/* Появление — только по порогу. Рамка ниже порога держится, если люди есть и она там же, где рамка последнего
- * прогона с людьми: ложная рамка 0.3–0.5 в другом месте кадра человека не держит. */
+/* Appearance — by the threshold only. A box below the threshold is held if there are people and it is in the same place as a box of the last
+ * run with people: a false 0.3–0.5 box elsewhere in the frame does not hold a person. */
 static void hysteresis(struct src *s, struct hal_npu_result *r)
 {
     int m = 0;
@@ -225,12 +225,12 @@ static void hysteresis(struct src *s, struct hal_npu_result *r)
     }
 }
 
-/* Результат прогона источника k: состояние, рамки на видео, события, лог. */
+/* Result of a run of source k: state, boxes on video, events, log. */
 static void result(int k, const struct hal_npu_result *r)
 {
     struct src *s = &S[k];
     float fr[HAL_NPU_MAX_BOX][4];
-    double t = now_sec(), quiet = s->seen_once ? t - s->last_seen : 1e9;    /* сколько людей не было */
+    double t = now_sec(), quiet = s->seen_once ? t - s->last_seen : 1e9;    /* how long there were no people */
     int n = r->n;
 
     pthread_mutex_lock(&mtx);
@@ -280,7 +280,7 @@ static void result(int k, const struct hal_npu_result *r)
     }
 }
 
-/* npu_classes ("person,car,dog") → cls_on. У модели с одним классом фильтра нет. 0 — хоть один класс есть. */
+/* npu_classes ("person,car,dog") → cls_on. A single-class model has no filter. 0 — there is at least one class. */
 static int classes_parse(int classes)
 {
     char buf[sizeof(c.classes)], *t, *save = NULL;
@@ -347,7 +347,7 @@ static void src_close(int k)
     osd_boxes(k, NULL, 0);
 }
 
-/* Один прогон источника k. -1 — ускоритель не работает. */
+/* One run of source k. -1 — the accelerator does not work. */
 static int src_run(int k)
 {
     struct src *s = &S[k];
@@ -378,7 +378,7 @@ static void *npu_thread(void *arg)
     (void)arg;
     if (model_up())
         goto out;
-    /* Источники: каждый сам по себе — не поднялся gun, main работает (и наоборот). */
+    /* Sources: each on its own — if gun did not come up, main works (and vice versa). */
     for (int k = 0; k < NSRC; k++) {
         struct src *s = &S[k];
 
@@ -394,14 +394,14 @@ static void *npu_thread(void *arg)
     }
 
     while (!stop) {
-        double wake = now_sec() + 0.1;      /* не реже: stop и drop_req проверяются здесь */
+        double wake = now_sec() + 0.1;      /* no less often: stop and drop_req are checked here */
         int live = 0;
 
         for (int k = 0; k < NSRC && !stop; k++) {
             struct src *s = &S[k];
             double t = now_sec();
 
-            if (s->drop_req && !s->dropped) {   /* npu_drop: этот конвейер сейчас остановят */
+            if (s->drop_req && !s->dropped) {   /* npu_drop: this pipeline is about to be stopped */
                 if (s->open) {
                     src_close(k);
                     set_state(k, "off");
@@ -440,7 +440,7 @@ out:
             S[k].state = "off";
     }
     pthread_mutex_unlock(&mtx);
-    th_running = 0;                         /* входы закрыты: npu_drop больше не ждёт */
+    th_running = 0;                         /* inputs are closed: npu_drop does not wait any more */
     return NULL;
 }
 
@@ -482,8 +482,8 @@ void npu_stop(void)
     th_on = 0;
 }
 
-/* Освободить вход источника src до остановки его конвейера (gun выключается на ходу). Ждёт поток NPU — он
- * проверяет запрос между прогонами, — не дольше 3 с. */
+/* Release the input of source src before its pipeline stops (gun is turned off on the fly). Waits for the NPU thread — it
+ * checks the request between runs — no longer than 3 s. */
 void npu_drop(int src)
 {
     if (src < 0 || src >= NSRC)
@@ -493,7 +493,7 @@ void npu_drop(int src)
         usleep(10000);
 }
 
-/* Объект для /tmp/vrec.json. "persons" — найденные объекты классов npu_classes (у модели людей — люди). */
+/* Object for /tmp/vrec.json. "persons" — found objects of the npu_classes classes (for a people model, people). */
 void npu_json(FILE *f, int src)
 {
     const struct src *s = &S[src < 0 || src >= NSRC ? 0 : src];

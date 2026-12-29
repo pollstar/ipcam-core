@@ -1,4 +1,4 @@
-# Набор функций V851SE. У неё есть всё, поэтому это же и крайний набор «все функции включены».
+# V851SE feature set. It has everything, so it is also the extreme "all features on" set.
 BOARD_NAME   := check-v851se
 FEAT_PTZ     := 1
 FEAT_ZOOM    := 1

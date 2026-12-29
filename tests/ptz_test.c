@@ -1,21 +1,21 @@
 /*
- * ptz_test.c — ptz.c в работе на ПК: вместо моторов — модель с люфтом и упорами. Запуск — make check-ptz.
+ * ptz_test.c — ptz.c at work on a PC: instead of motors a model with backlash and end stops. Run — make check-ptz.
  *
- * Модель оси: мотор сначала выбирает зазор, потом ведёт голову; в упоре шаги отсчитываются вхолостую. Проверяется, что
- * положение из ptz_pos всегда равно положению головы, как бы к нему ни подошли, — в том числе после stop на ходу и
- * после перезапуска потока без хоминга.
+ * Axis model: the motor first takes up the slack, then drives the head; at the end stop steps count idly. It checks that
+ * the position from ptz_pos always equals the head position however it was approached — including after a stop on the move and
+ * after a stream restart without homing.
  */
 #define PTZ_TEST 1
 #include "../src/core/ptz.c"
 
-#define STEP_US 20                      /* мкс на шаг: 1100 шагов — 22 мс */
+#define STEP_US 20                      /* µs per step: 1100 steps — 22 ms */
 
 struct sim { int c, max, head, top, gap, play, left, dir; double t; };
 static struct sim m[2];
 static pthread_mutex_t mm = PTHREAD_MUTEX_INITIALIZER;
 static int needs_home = 1, homings;
 
-static void run(struct sim *s)          /* шаги, прошедшие с прошлого вызова */
+static void run(struct sim *s)          /* steps passed since the previous call */
 {
     int n = (int)((now_sec() - s->t) * 1e6 / STEP_US);
 
@@ -25,7 +25,7 @@ static void run(struct sim *s)          /* шаги, прошедшие с пр�
     }
     s->t += n * STEP_US * 1e-6;
     for (; n > 0 && s->left; n--, s->left--) {
-        if (s->dir < 0 ? s->c <= 0 : s->c >= s->max) {          /* предел драйвера */
+        if (s->dir < 0 ? s->c <= 0 : s->c >= s->max) {          /* driver limit */
             s->left = 0;
             break;
         }
@@ -68,7 +68,7 @@ static void cmd(const char *s)
     fclose(f);
     rename(PTZ_CMD ".t", PTZ_CMD);
 }
-static void settle(void)                /* команда принята, голова встала */
+static void settle(void)                /* command accepted, head stopped */
 {
     int p, t;
 
@@ -132,7 +132,7 @@ static void suite(int pan_play, int play)
     same_pan("левый предел", pan_play + MARGIN);
     cmd("goto 1000 5000"); settle(); same("верхний предел", 1100 - MARGIN);
     srand(1);
-    for (int i = 0; i < 40; i++) {      /* остановки в случайный момент, в том числе посреди люфта */
+    for (int i = 0; i < 40; i++) {      /* stops at a random moment, including in the middle of the backlash */
         snprintf(s, sizeof(s), "goto %d %d", rand() % 2000, rand() % 1100);
         cmd(s);
         usleep(rand() % 40000);
@@ -144,7 +144,7 @@ static void suite(int pan_play, int play)
     cmd("goto 1000 900"); settle();
     cmd("goto 1000 650"); settle();
     h0 = homings;
-    for (int i = 0; i < 2; i++) {       /* перезапуск: люфт выбран вниз, хоминга быть не должно */
+    for (int i = 0; i < 2; i++) {       /* restart: backlash is taken up downwards, there must be no homing */
         ptz_stop();
         memset(st.ax, 0, sizeof(st.ax));
         ptz_start(&c);
@@ -155,7 +155,7 @@ static void suite(int pan_play, int play)
     checks++;
     if (homings != h0) { fails++; printf("FAIL лишний хоминг\n"); }
     ptz_stop();
-    c.tilt_backlash = play + 5;         /* люфт в настройках сменился: старому файлу верить нельзя */
+    c.tilt_backlash = play + 5;         /* backlash changed in the settings: the old file cannot be trusted */
     ptz_start(&c);
     settle();
     checks++;

@@ -1,5 +1,5 @@
-# cgi-bin/api: GET log, GET|POST logsd, GET|POST time. Подключается из api (use sys), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET log, GET|POST logsd, GET|POST time. Sourced from api (use sys), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
 do_log() {
     need GET
@@ -28,7 +28,7 @@ do_logsd() {
     v=$(param on) || fail 400 "need on=0|1"
     case "$v" in 0|1) ;; *) fail 400 "on must be 0 or 1" ;; esac
     lock
-    # LOG_SD=... заменить или дописать; на FAT — через временный файл и mv.
+    # replace or append LOG_SD=...; on FAT — via a temporary file and mv.
     { [ -f $LOGCONF ] && grep -v '^LOG_SD=' $LOGCONF | tr -d '\r'; echo "LOG_SD=$v"; } > $TMP.log \
         && mv -f $TMP.log $LOGCONF && sync || fail 500 "cannot write $LOGCONF"
     reply 200 "{\"ok\":true,\"on\":$([ $v = 1 ] && echo true || echo false),\"running\":$running,\"applies_in_s\":10}"
@@ -46,11 +46,11 @@ do_time() {
     lock
     if [ -n "$m" ]; then
         case "$m" in auto|manual) ;; *) fail 400 "mode must be auto or manual" ;; esac
-        # TIME_MODE=... заменить на месте или дописать; на FAT — через временный файл и mv.
+        # replace TIME_MODE=... in place or append; on FAT — via a temporary file and mv.
         { [ -f $NETCONF ] && tr -d '\r' < $NETCONF; } |
             awk -v m="$m" '/^TIME_MODE=/ { print "TIME_MODE=" m; done = 1; next } { print } END { if (!done) print "TIME_MODE=" m }' \
             > $TMP.net && mv -f $TMP.net $NETCONF && sync || fail 500 "cannot write $NETCONF"
-        sh $TIMESYNC restart < /dev/null > /dev/null 2>&1 9>&-   # 9 — lock: ntpd и опросу HTTP не наследовать
+        sh $TIMESYNC restart < /dev/null > /dev/null 2>&1 9>&-   # 9 is the lock: not to be inherited by ntpd and the HTTP polling
     fi
     if [ -n "$e" ]; then
         case "$e" in *[!0-9]*) fail 400 "epoch must be a number" ;; esac

@@ -1,7 +1,7 @@
-# cgi-bin/api: npu, npu/frame, npu/models. Подключается из api (use npu), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: npu, npu/frame, npu/models. Sourced from api (use npu), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-# Модели NPU (ROADMAP_SD 5.37): стоковые в /usr/bin/ai и свои на карте в custom/app/models, файлы *.nb (VeriSilicon) и *.nbg (Fullhan).
+# NPU models (ROADMAP_SD 5.37): stock ones in /usr/bin/ai and own ones on the card in custom/app/models, files *.nb (VeriSilicon) and *.nbg (Fullhan).
 NPU_MODEL_DIRS="/usr/bin/ai $APPDIR/models"
 
 do_npu_models() {
@@ -31,8 +31,8 @@ do_npu() {
     gun) req=${NPUREQ}_gun frame=${NPUFRAME%.nv12}_gun.nv12 boxf=${NPUBOXES%.json}_gun.json np=$ng ;;
     *) fail 400 "src must be main or gun" ;;
     esac
-    # still=1 (редактор масок): кадр основного, снятый, когда голова простояла 0,5 с — к нему привязывают маску.
-    # Свои файлы: живой просмотр и зоны (без still) получают кадры и на ходу.
+    # still=1 (mask editor): a main stream frame taken when the head has stood still for 0.5 s — the mask is tied to it.
+    # Own files: the live view and zones (without still) receive frames during movement too.
     still=$(param still) || still=0
     if [ "$still" = 1 ] && [ $src = main ]; then
         req=${NPUREQ}_still frame=${NPUFRAME%.nv12}_still.nv12 boxf=${NPUBOXES%.json}_still.json
@@ -43,20 +43,20 @@ do_npu() {
     *'"state":"running"'*) ;;
     *) fail 409 "NPU on $src is not running; enable it: POST $SCRIPT_NAME/video?npu=1 (gun: npu_gun=1, gun=1)" ;;
     esac
-    # Запрос vrec: после ближайшего прогона этого сенсора (раз в 1/npu_rate с) он пишет рамки, затем кадр
-    # и удаляет запрос.
+    # Request to vrec: after the next pass of this sensor (once per 1/npu_rate s) it writes the boxes, then the frame
+    # and removes the request.
     rm -f $frame $boxf
     : > $req
     i=0 mv=
     while [ ! -f $frame ] && [ $i -lt 30 ]; do
-        # голова ехала за время ожидания — vrec держит кадр основного до 0,5 с стоянки (причина отказа ниже)
+        # the head was moving during the wait — vrec holds the main frame until 0.5 s of standstill (the reason for refusal is below)
         [ $still = 1 ] && [ -z "$mv" ] && grep -q "^{\"pid\":$pid,.*\"moving\":true" $PTZSTATE 2>/dev/null && mv=1
         sleep 0.1
         i=$((i + 1))
     done
     if [ ! -f $frame ]; then
         rm -f $req
-        # still=1: vrec отдаёт кадр, только когда голова простояла 0,5 с (кадр хода не годится для масок)
+        # still=1: vrec gives the frame only when the head has stood still for 0.5 s (a frame taken during movement is no good for masks)
         [ -n "$mv" ] && fail 409 "the head is moving: no still frame in 3 s, retry when it stops"
         fail 500 "no NPU frame ($src) from vrec in 3 s"
     fi

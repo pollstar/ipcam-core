@@ -1,4 +1,4 @@
-# Набор функций ST426-8M (openipc_st426_8m/custom/app/board.mk). Сверить с настоящим: make check BOARD=<путь>.
+# ST426-8M feature set (openipc_st426_8m/custom/app/board.mk). Check against the real one: make check BOARD=<path>.
 BOARD_NAME   := check-st426
 FEAT_PTZ     := 1
 FEAT_NPU     := 1

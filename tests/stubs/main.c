@@ -1,8 +1,8 @@
 /*
- * main для make check: разобрать настройки и записать полный статус. Потоков, портов и файлов вне
- * argv[1] нет, поэтому наборы идут параллельно и на рабочей машине.
+ * main for make check: parse the settings and write the full status. No threads, ports or files other than
+ * argv[1], so the sets run in parallel and on the working machine.
  *
- *   vrec <файл статуса>     "config" — в stdout
+ *   vrec <status file>     "config" — to stdout
  */
 #include "core/core.h"
 

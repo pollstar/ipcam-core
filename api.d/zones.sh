@@ -1,10 +1,10 @@
-# cgi-bin/api: zones, events. Подключается из api (use zones), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: zones, events. Sourced from api (use zones), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-# ---------- зоны (ROADMAP_SD 5.15) ----------
+# ---------- zones (ROADMAP_SD 5.15) ----------
 
-zones_reply() {     # zones_reply [поля JSON]: файл зон (разобранный vrec -Z), состояние у vrec, есть ли стоковые зоны
-    conf=$($APPDIR/vrec -Z $ZONES 2>/dev/null)     # и при ошибке в файле — JSON {"error":"..."}
+zones_reply() {     # zones_reply [JSON fields]: zone file (parsed by vrec -Z), state from vrec, whether there are stock zones
+    conf=$($APPDIR/vrec -Z $ZONES 2>/dev/null)     # and on an error in the file — JSON {"error":"..."}
     [ -n "$conf" ] || conf=null
     st=
     pid=$(app_pid)
@@ -14,7 +14,7 @@ zones_reply() {     # zones_reply [поля JSON]: файл зон (разобр
     reply 200 "{\"ok\":true,${1:+$1,}\"conf\":$conf,\"state\":${st:-null},\"stock\":$stock}"
 }
 
-zones_stock() {     # /config/alarm_zone.cfg стока → строки zone: 4 записи по 40 байт (u16 w, h; u8 ?, id, n, pad; n × u16 x, y)
+zones_stock() {     # stock /config/alarm_zone.cfg → zone: lines: 4 records of 40 bytes (u16 w, h; u8 ?, id, n, pad; n × u16 x, y)
     od -An -tu1 -v $STOCK_ZONES | awk '
     { for (i = 1; i <= NF; i++) b[n++] = $i }
     function u16(o) { return b[o] + 256 * b[o + 1] }
@@ -28,7 +28,7 @@ zones_stock() {     # /config/alarm_zone.cfg стока → строки zone: 4
                 if (x > 100) x = 100; if (y > 100) y = 100
                 pts = pts (k ? ";" : "") sprintf("%.1f,%.1f", x, y)
             }
-            printf "zone gun 1 motion 3 0 %s Сток %d\n", pts, ++z
+            printf "zone gun 1 motion 3 0 %s Stock %d\n", pts, ++z
         }
     }'
 }
@@ -36,7 +36,7 @@ zones_stock() {     # /config/alarm_zone.cfg стока → строки zone: 4
 do_zones() {
     case "$REQUEST_METHOD" in
     GET)
-        if [ "$QUERY_STRING" = state=1 ]; then     # только состояние — для частого опроса страницы, без vrec -Z
+        if [ "$QUERY_STRING" = state=1 ]; then     # state only — for the page's frequent polling, without vrec -Z
             st=
             pid=$(app_pid)
             [ -n "$pid" ] && is_vrec && st=$(cat $ZSTATE 2>/dev/null)
@@ -60,9 +60,9 @@ do_zones() {
         tr -d '\r' < $TMP.body > $TMP.zones ;;
     *) fail 400 "POST zones: body — zones.conf text, or ?import=stock" ;;
     esac
-    # Зона main без @pan,tilt (старая страница, ручной POST) — привязать к нынешнему положению головы: иначе она
-    # стоит на месте кадра и при повороте не едет за сценой. Положение — из состояния vrec (голова стояла).
-    pos=$(jf -i $ZSTATE -e '@.pos[0]' -e '@.pos[1]' | tr '\n' ',')    # "pan,tilt," или пусто (pos: null)
+    # A main zone without @pan,tilt (old page, manual POST) — tie it to the current position of the head: otherwise it
+    # stays at its place in the frame and on rotation does not move with the scene. The position is from the vrec state (the head was standing).
+    pos=$(jf -i $ZSTATE -e '@.pos[0]' -e '@.pos[1]' | tr '\n' ',')    # "pan,tilt," or empty (pos: null)
     pos=${pos%,}
     if [ -n "$pos" ]; then
         awk -v at="@$pos" '$1 == "zone" && $2 == "main" && NF >= 7 && substr($7, 1, 1) != "@" { $7 = at " " $7 } { print }' \
@@ -74,7 +74,7 @@ do_zones() {
     { echo "# custom/app/zones.conf: zones (ROADMAP_SD 5.15), written by HTTP API; format — vrec zones.c"
       grep -v '^# custom/app/zones.conf' $TMP.zones; } > $ZONES.new && mv -f $ZONES.new $ZONES && sync ||
         fail 500 "cannot write $ZONES"
-    zones_reply '"saved":true'      # vrec перечитывает файл сам (раз в секунду по mtime)
+    zones_reply '"saved":true'      # vrec re-reads the file itself (once a second by mtime)
 }
 
 do_events() {

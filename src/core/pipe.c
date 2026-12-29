@@ -1,6 +1,6 @@
 /*
- * pipe.c — конвейер как целое: захват (сенсор + ISP) → кодер, с наложением и зумом. 0 — основной, 1 — gun.
- * Здесь — как собрать и разобрать конвейер; когда это делать, решает main (vrec.c), чем — HAL (hal_video.h).
+ * pipe.c — the pipeline as a whole: capture (sensor + ISP) → encoder, with overlay and zoom. 0 — main, 1 — gun.
+ * Here is how to build and tear down a pipeline; when to do it is decided by main (vrec.c), with what — by the HAL (hal_video.h).
  */
 #define LOG_TAG "vrec"
 #include <string.h>
@@ -37,7 +37,7 @@ void pipe_init(struct pipe *p, int id)
         p->fps = cfg.gun_fps;
         p->kbps = cfg.gun_kbps ? cfg.gun_kbps : auto_kbps(p->width, p->height, p->fps);
         p->rot180 = cfg.gun_rot180;
-        p->rec = cfg.rec && cfg.gun_rec;          /* record=0 выключает запись у обоих */
+        p->rec = cfg.rec && cfg.gun_rec;          /* record=0 turns recording off for both */
         p->rtsp_path = cfg.gun_rtsp_path;
         p->suffix = "_gun";
     }
@@ -49,15 +49,15 @@ int pipe_start(struct pipe *p)
     if (hal_vi_start(p))
         return -1;
     p->vipp_on = 1;
-    p->isp_on = 1;                                  /* дальше профиль на ходу меняет light.c */
+    p->isp_on = 1;                                  /* from here on light.c changes the profile on the fly */
     hal_isp_load_cfg(p, ir_hw_mode);
     if (hal_venc_create(p))
         return -1;
     p->venc_on = 1;
-    osd_attach_vi(p->id, p->vipp, p->width, p->height);    /* рамки людей (osd_items=boxes); не вышло — без них */
+    osd_attach_vi(p->id, p->vipp, p->width, p->height);    /* people boxes (osd_items=boxes); if it failed — without them */
     if (p->id == 0)
         zoom_start(p);
-    /* Кодер уже поднят, но кадров не видел. Не вышло — видео без OSD. */
+    /* The encoder is already up but has seen no frames. If it failed — video without OSD. */
 #if FEAT_ZOOM
     osd_attach(p->id, p->id, p->width, p->height, p->id == 0 && cfg.zoom);
 #else
@@ -68,7 +68,7 @@ int pipe_start(struct pipe *p)
 
 int pipe_run(struct pipe *p)
 {
-    p->recv_on = 1;                                 /* до вызова: и после неудачи его надо остановить */
+    p->recv_on = 1;                                 /* before the call: after a failure it has to be stopped too */
     if (hal_venc_start(p))
         return -1;
     if (hal_venc_header(p, &p->hdr, &p->hdr_len)) {
@@ -79,8 +79,8 @@ int pipe_run(struct pipe *p)
     return 0;
 }
 
-/* Поток кодера уже остановлен. Порядок обратный сборке: кодер перестаёт принимать, снимается наложение,
- * удаляется кодер, потом захват. */
+/* The encoder thread is already stopped. The order is the reverse of building: the encoder stops accepting, the overlay is removed,
+ * the encoder is deleted, then the capture. */
 void pipe_stop(struct pipe *p)
 {
     if (p->id == 0)
@@ -106,7 +106,7 @@ int pipe_running(const struct pipe *p)
     return p->recv_on && p->thread_on && !p->done && !p->stop;
 }
 
-/* store.c: файл пишет один из конвейеров — не удалять. */
+/* store.c: one of the pipelines is writing the file — do not delete. */
 int vrec_file_open(const char *path)
 {
     int open = 0;

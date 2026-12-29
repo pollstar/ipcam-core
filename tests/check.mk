@@ -1,5 +1,5 @@
-# Один набор FEAT_*: собрать общий код через mk/common.mk, слинковать с заглушками, проверить статус.
-# Зовётся из Makefile в корне: CORE, O, SET, BOARD_MK, FEAT_* — оттуда.
+# One FEAT_* set: build the common code via mk/common.mk, link with stubs, check the status.
+# Called from the root Makefile: CORE, O, SET, BOARD_MK, FEAT_* come from there.
 
 CC      := gcc
 CXX     := g++
@@ -8,9 +8,9 @@ OUT     := $(BUILD)/out
 HAL_SRC := $(CORE)/tests/stubs/hal.c $(CORE)/tests/stubs/modules.c
 PLAT_SRC := $(CORE)/tests/stubs/defaults.c $(CORE)/tests/stubs/main.c
 
-# -Wundef: опечатка в имени FEAT_* внутри #if иначе молча читается как 0.
-# -Wsign-compare выключен: на 64 битах срабатывает там, где на платах типы совпадают.
-# -Wformat-truncation — тоже: длинные имена и пути snprintf в общем коде обрезает намеренно.
+# -Wundef: otherwise a typo in a FEAT_* name inside #if silently reads as 0.
+# -Wsign-compare is off: on 64 bit it fires where the types match on the boards.
+# -Wformat-truncation too: the common code deliberately lets snprintf truncate long names and paths.
 WARN     := -Werror -Wall -Wextra -Wundef -Wno-unused-parameter -Wno-missing-field-initializers -Wno-sign-compare \
             -Wno-format-truncation
 CFLAGS   := -O0 -pipe $(WARN)
@@ -21,7 +21,7 @@ include $(CORE)/mk/common.mk
 ALL_OBJ := $(CORE_OBJ) $(HAL_OBJ) $(PLAT_OBJ)
 $(ALL_OBJ): $(CORE)/tests/check.mk $(CORE)/mk/common.mk
 
-# main приложения переименован: свой — в tests/stubs/main.c.
+# the application's main is renamed: our own one is in tests/stubs/main.c.
 $(BUILD)/core_vrec.o: CPPFLAGS += -Dmain=vrec_main
 
 LINK := $(CC)

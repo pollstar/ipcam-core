@@ -1,13 +1,13 @@
-# cgi-bin/api: speaker, speaker/sound. Подключается из api (use speaker), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: speaker, speaker/sound. Sourced from api (use speaker), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-# ---------- динамик (ROADMAP_SD 5.21): speaker.c в vrec, команды через /tmp/vrec.spk ----------
+# ---------- speaker (ROADMAP_SD 5.21): speaker.c in vrec, commands via /tmp/vrec.spk ----------
 
-spk_now() {     # spk_now <pid> → /tmp/vrec.spk.json, если vrec жив (поток динамика пишет его при старте)
+spk_now() {     # spk_now <pid> → /tmp/vrec.spk.json, if vrec is alive (the speaker thread writes it at start)
     [ -n "$1" ] && [ -n "$(vrec_status "$1")" ] && cat $SPKSTATE 2>/dev/null
 }
 
-sounds_json() { # свои звуки (custom/sounds) и стоковые подсказки → "sounds":[...],"stock":[...]
+sounds_json() { # own sounds (custom/sounds) and stock prompts → "sounds":[...],"stock":[...]
     printf '"sounds":['
     sep=
     for f in $SOUNDS/*.wav $SOUNDS/*.g711a; do
@@ -31,13 +31,13 @@ sounds_json() { # свои звуки (custom/sounds) и стоковые под
     printf ']'
 }
 
-spk_send() {    # spk_send <строки key=value> → в vrec, ждать, пока заберёт (поток смотрит раз в 50 мс)
+spk_send() {    # spk_send <key=value lines> → to vrec, wait until it takes them (the thread looks every 50 ms)
     printf '%s\n' "$1" > $SPKCMD.$$ && mv -f $SPKCMD.$$ $SPKCMD || fail 500 "cannot write $SPKCMD"
     i=0
     while [ -f $SPKCMD ] && [ $i -lt 20 ]; do usleep 50000; i=$((i + 1)); done
     [ -f $SPKCMD ] && { rm -f $SPKCMD; fail 500 "vrec did not take the speaker command"; }
     usleep 100000
-    case "$1" in *stop=1*|*on=0*)        # спад 20 мс и хвост тишины — дождаться "playing":null
+    case "$1" in *stop=1*|*on=0*)        # 20 ms fade-out and a tail of silence — wait for "playing":null
         i=0
         while grep -q '"playing":"' $SPKSTATE 2>/dev/null && [ $i -lt 20 ]; do usleep 50000; i=$((i + 1)); done ;;
     esac
@@ -53,7 +53,7 @@ do_speaker() {
     fi
     need POST
     read_params
-    # Настройки: в vrec.conf и сразу в vrec.
+    # Settings: into vrec.conf and at once into vrec.
     : > $TMP.set
     cmd=
     for k in spk:on spk_volume:volume spk_max:max spk_talk_volume:talk_volume spk_talk_agc:talk_agc; do
@@ -70,7 +70,7 @@ do_speaker() {
         lock
         conf_write
     fi
-    # Проигрывание.
+    # Playback.
     if param stop > /dev/null; then
         cmd="$cmd${cmd:+$NL}stop=1"
     elif w=$(param play); then
@@ -103,7 +103,7 @@ do_speaker() {
     reply 200 "{\"ok\":true,\"changed\":$changed,\"applied\":$applied,\"active\":${S:-null}}"
 }
 
-do_sound() {    # POST speaker/sound?name=X (тело — WAV) | POST speaker/sound?name=X&delete=1
+do_sound() {    # POST speaker/sound?name=X (body — WAV) | POST speaker/sound?name=X&delete=1
     need POST
     name= del=
     for kv in $(echo "$QUERY_STRING" | tr '&' ' '); do

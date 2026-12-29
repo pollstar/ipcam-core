@@ -1,50 +1,50 @@
 /*
- * board.h — что есть на этой плате. Значения FEAT_* приходят из board.mk платформы
- * как -DFEAT_*; здесь только значения по умолчанию и производные от них признаки.
+ * board.h — what this board has. FEAT_* values come from the platform's board.mk
+ * as -DFEAT_*; here are only the defaults and the flags derived from them.
  *
- * Правило: общий код не спрашивает «какая это платформа», он спрашивает «есть ли функция».
- * Проверки вида #if HAL_FULLHAN в src/core/ запрещены — для различий есть HAL (include/hal).
+ * Rule: common code does not ask "which platform is this", it asks "is there the feature".
+ * Checks like #if HAL_FULLHAN in src/core/ are forbidden — for differences there is the HAL (include/hal).
  */
 #ifndef IPCAM_BOARD_H
 #define IPCAM_BOARD_H
 
-/* ---------- функции платы; 0 — нет, собирается заглушка ---------- */
+/* ---------- board features; 0 — absent, a stub is built ---------- */
 
 #ifndef FEAT_PTZ
-#define FEAT_PTZ 0                      /* поворотная платформа */
+#define FEAT_PTZ 0                      /* pan/tilt platform */
 #endif
 #ifndef FEAT_ZOOM
-#define FEAT_ZOOM 0                     /* оптический или цифровой зум со ступенями */
+#define FEAT_ZOOM 0                     /* optical or digital zoom with steps */
 #endif
 #ifndef FEAT_GUN
-#define FEAT_GUN 0                      /* вторая оптика (отдельный сенсор + конвейер) */
+#define FEAT_GUN 0                      /* second optics (separate sensor + pipeline) */
 #endif
 #ifndef FEAT_NPU
-#define FEAT_NPU 0                      /* нейроускоритель */
+#define FEAT_NPU 0                      /* neural accelerator */
 #endif
 #ifndef FEAT_MOTION
-#define FEAT_MOTION 0                   /* детекция движения */
+#define FEAT_MOTION 0                   /* motion detection */
 #endif
 #ifndef FEAT_AUDIO
-#define FEAT_AUDIO 0                    /* микрофон */
+#define FEAT_AUDIO 0                    /* microphone */
 #endif
 #ifndef FEAT_SPEAKER
-#define FEAT_SPEAKER 0                  /* динамик */
+#define FEAT_SPEAKER 0                  /* speaker */
 #endif
 #ifndef FEAT_LIGHT
-#define FEAT_LIGHT 0                    /* ИК-подсветка, IR-cut, белый свет */
+#define FEAT_LIGHT 0                    /* IR illumination, IR-cut, white light */
 #endif
 #ifndef FEAT_WIFI
 #define FEAT_WIFI 0
 #endif
 #ifndef FEAT_PHOTO
-#define FEAT_PHOTO 0                    /* снимки JPEG и миниатюры */
+#define FEAT_PHOTO 0                    /* JPEG snapshots and thumbnails */
 #endif
 #ifndef FEAT_OSD
-#define FEAT_OSD 0                      /* наложение текста и рамок на картинку */
+#define FEAT_OSD 0                      /* overlaying text and boxes on the picture */
 #endif
 
-/* Сетевые функции: от железа не зависят, но требуют своих библиотек в сборке. */
+/* Network features: independent of hardware but require their libraries in the build. */
 #ifndef FEAT_RTSP
 #define FEAT_RTSP 0                     /* live555 */
 #endif
@@ -52,14 +52,14 @@
 #define FEAT_WEBRTC 0                   /* mbedTLS + libsrtp */
 #endif
 
-/* Сколько конвейеров: основной + gun. Общий код ходит по pipes[0..NPIPES-1]. */
+/* How many pipelines: main + gun. Common code walks pipes[0..NPIPES-1]. */
 #if FEAT_GUN
 #define NPIPES 2
 #else
 #define NPIPES 1
 #endif
 
-/* Имя платы для /tmp/vrec.json и баннера; задаётся в board.mk через -DBOARD_NAME=... */
+/* Board name for /tmp/vrec.json and the banner; set in board.mk via -DBOARD_NAME=... */
 #ifndef BOARD_NAME
 #define BOARD_NAME "unknown"
 #endif

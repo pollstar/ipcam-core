@@ -1,4 +1,4 @@
-/* Умолчания условной платы для make check: то, что требует check_cfg (core/defaults.h). */
+/* Defaults of the nominal board for make check: what check_cfg requires (core/defaults.h). */
 #include "core/core.h"
 #include "core/defaults.h"
 
@@ -28,7 +28,7 @@ void board_defaults(struct vrec_cfg *c)
     c->seg_sec = 300;
     c->rec = 1;
     c->rtsp_port = 554;
-    SET(status, VREC_STATUS);           /* пишется не сюда: main.c задаёт -S */
+    SET(status, VREC_STATUS);           /* not written here: main.c sets -S */
     SET(rtsp_path, "stream");
     SET(container, "ts");
     SET(full_policy, "oldest");

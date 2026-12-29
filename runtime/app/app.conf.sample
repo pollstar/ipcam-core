@@ -1,28 +1,28 @@
-# app.conf — что запускает run.sh (shell, строки KEY=value). Кладётся рядом с run.sh.
-# Этот файл платформенный: пути, имя бинарника и список модулей у каждой платы свои.
-# Образец — скопировать в app.conf проекта платы и поправить.
+# app.conf — what run.sh starts (shell, KEY=value lines). Put next to run.sh.
+# This file is platform-specific: paths, binary name and module list are different on each board.
+# A sample — copy to app.conf of the board project and edit.
 
-# Исполняемый файл приложения. Пусто — run.sh ничего не запускает.
+# Application executable. Empty — run.sh starts nothing.
 APP=/mnt/sdcard/custom/app/vrec
 
-# Аргументы через пробел (без кавычек внутри). Настройки лучше держать в vrec.conf
-# (путь задаётся в board.mk как VREC_CONF): его меняет HTTP API, а ключи из ARGS
-# перекрывают vrec.conf и через API не меняются.
+# Arguments separated by spaces (no quotes inside). Settings are better kept in vrec.conf
+# (the path is set in board.mk as VREC_CONF): the HTTP API changes it, whereas keys from ARGS
+# override vrec.conf and cannot be changed via the API.
 ARGS=
 
-# Каталоги со своими .so через ":", передаются в LD_LIBRARY_PATH.
+# Directories with own .so files separated by ":", passed in LD_LIBRARY_PATH.
 LIBS=/mnt/sdcard/custom/app/lib
 
-# Модули ядра, которые выгружать перед запуском приложения (через пробел).
-# Осторожно: модуль сенсора, к которому привязан драйвер захвата, отсюда не выгружать —
-# счётчик ссылок у него 0, rmmod пройдёт и уронит ядро; сначала нужен rmmod самого захвата.
+# Kernel modules to unload before starting the application (space-separated).
+# Careful: do not unload from here a sensor module that the capture driver is bound to —
+# its reference count is 0, rmmod would succeed and crash the kernel; the capture itself must be rmmod'ed first.
 RMMOD=""
 
-# Сколько ждать штатного завершения при остановке, с; дольше — kill -9.
+# How long to wait for a normal exit on stop, s; longer — kill -9.
 STOP_WAIT=5
 
-# Перезапуск после падения: 1 — да. Пауза перед перезапуском, с; больше RESTART_MAX падений
-# подряд — не перезапускать; подряд — если приложение проработало меньше RESTART_RESET с.
+# Restart after a crash: 1 — yes. Pause before a restart, s; more than RESTART_MAX crashes
+# in a row — do not restart; in a row means the application ran for less than RESTART_RESET s.
 RESTART=1
 RESTART_DELAY=5
 RESTART_MAX=5

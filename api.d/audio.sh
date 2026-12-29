@@ -1,5 +1,5 @@
-# cgi-bin/api: GET|POST audio, GET audio/level. Подключается из api (use audio), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET|POST audio, GET audio/level. Sourced from api (use audio), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
 do_audio() {
     pid=$(app_pid)

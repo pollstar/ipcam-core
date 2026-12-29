@@ -1,32 +1,32 @@
 /*
- * speaker.c — динамик камеры: подсказки, сирена, звуки из файлов, голос из браузера.
+ * speaker.c — camera speaker: prompts, siren, sounds from files, voice from the browser.
  *
- * Вывод — только через hal/hal_audio.h (hal_ao_*): S16 моно 16 кГц, периодами по 20 мс. Чем это играется —
- * дело платы: ALSA, свой слой вендора, второе ядро. Усилитель тоже за HAL: hal_ao_start включает, hal_ao_stop
- * выключает; вывод открыт только пока что-то играет, чтобы динамик не шипел в простое. Здесь — что играть,
- * цифровая громкость, очередь и прерывание.
+ * Output — only through hal/hal_audio.h (hal_ao_*): S16 mono 16 kHz, in 20 ms periods. What plays it is
+ * the board's business: ALSA, a vendor layer, the second core. The amplifier is behind the HAL too: hal_ao_start turns it on, hal_ao_stop
+ * off; the output is open only while something is playing, so that the speaker does not hiss when idle. Here — what to play,
+ * digital volume, queue and interruption.
  *
- * Что играть:
- *   siren            сирена (вой 700–1600 Гц, период 1.6 с), длительность sec (по умолчанию 5 с, до 120)
- *   chime            «дзинь-дон» (E6 + C6 с затуханием), ~2 с
- *   tone:<Гц>:<мс>   тон 100–8000 Гц, 50–10000 мс
- *   <имя>            файл: <SPK_SOUNDS>/<имя>.wav, затем .g711a там же, затем стоковые подсказки платы
- *                    (SPK_VOICE_DIRS в board.mk, <каталог>/<имя>.g711a), если они у неё есть.
- *                    Имя — [A-Za-z0-9_-], до 40 символов. WAV: PCM 8/16 бит, A-law, mu-law, любая частота и число
- *                    каналов (каналы сводятся в моно, частота — линейной интерполяцией к 16 кГц: лучше сразу 16 кГц).
- *                    .g711a — сырой A-law 8 кГц моно.
- * repeat — сколько раз проиграть (1–10, пауза 0.4 с), vol — громкость этого проигрывания вместо spk_volume.
+ * What to play:
+ *   siren            siren (wail 700–1600 Hz, period 1.6 s), duration sec (default 5 s, up to 120)
+ *   chime            "ding-dong" (E6 + C6 with decay), ~2 s
+ *   tone:<Hz>:<ms>   tone 100–8000 Hz, 50–10000 ms
+ *   <name>           file: <SPK_SOUNDS>/<name>.wav, then .g711a there, then the board's stock prompts
+ *                    (SPK_VOICE_DIRS in board.mk, <directory>/<name>.g711a), if it has them.
+ *                    Name — [A-Za-z0-9_-], up to 40 characters. WAV: PCM 8/16 bit, A-law, mu-law, any rate and number of
+ *                    channels (channels are mixed to mono, rate — by linear interpolation to 16 kHz: better 16 kHz from the start).
+ *                    .g711a — raw A-law 8 kHz mono.
+ * repeat — how many times to play (1–10, pause 0.4 s), vol — volume of this playback instead of spk_volume.
  *
- * Громкость: spk_volume 0..100 — цифровая, 100 = 0 дБ, шаг 0.4 дБ (50 = −20 дБ), 0 — тишина; сверху
- * ограничена spk_max. Аппаратную громкость плата держит постоянной (hal_ao_volume отсюда не зовётся).
- * Сирена и звонок сгенерированы с пиком −3 dBFS.
+ * Volume: spk_volume 0..100 — digital, 100 = 0 dB, step 0.4 dB (50 = −20 dB), 0 — silence; on top it is
+ * limited by spk_max. The board keeps the hardware volume constant (hal_ao_volume is not called from here).
+ * Siren and chime are generated with a peak of −3 dBFS.
  *
- * Команды — файл /tmp/vrec.spk (пишет cgi-bin/api, через временный файл и mv), строки key=value:
- *   play=<что> [sec=N] [vol=N] [repeat=N]   новое проигрывание прерывает текущее (с плавным спадом 20 мс)
- *   stop=1                                  остановить
- *   volume=N, max=N, on=0|1                 spk_volume, spk_max, spk на ходу
- * Поток проверяет файл раз в 50 мс (во время проигрывания — каждый период 20 мс) и удаляет его.
- * Состояние — /tmp/vrec.spk.json: настройки, что играет, счётчик, последняя ошибка.
+ * Commands — the file /tmp/vrec.spk (written by cgi-bin/api via a temporary file and mv), key=value lines:
+ *   play=<what> [sec=N] [vol=N] [repeat=N]  a new playback interrupts the current one (with a 20 ms smooth fade)
+ *   stop=1                                  stop
+ *   volume=N, max=N, on=0|1                 spk_volume, spk_max, spk on the fly
+ * The thread checks the file every 50 ms (during playback — every 20 ms period) and deletes it.
+ * State — /tmp/vrec.spk.json: settings, what is playing, counter, last error.
  */
 #define _GNU_SOURCE
 #include <ctype.h>
@@ -44,19 +44,19 @@
 
 #define SPK_CMD "/tmp/vrec.spk"
 #define SPK_STATE "/tmp/vrec.spk.json"
-#ifndef SPK_SOUNDS                      /* свои звуки; плата задаёт SPK_SOUNDS в board.mk */
+#ifndef SPK_SOUNDS                      /* own sounds; the board sets SPK_SOUNDS in board.mk */
 #define SPK_SOUNDS "/media/custom/sounds"
 #endif
-#ifndef SPK_VOICE_TRIES                 /* стоковые подсказки платы: из SPK_VOICE_DIRS (mk/common.mk) */
+#ifndef SPK_VOICE_TRIES                 /* stock board prompts: from SPK_VOICE_DIRS (mk/common.mk) */
 #define SPK_VOICE_TRIES
 #endif
 #define RATE 16000
-#define PERIOD 320                      /* отсчётов: 20 мс */
-#define FADE 320                        /* 20 мс: спад при прерывании */
-#define LEAD 2                          /* периодов тишины перед звуком: щелчок включения не совпадает с началом */
-#define TAIL 3                          /* периодов тишины в конце, до выключения вывода */
-#define GAP_US 400000                   /* пауза между повторами */
-#define PEAK 0.708                      /* −3 dBFS для генераторов */
+#define PERIOD 320                      /* samples: 20 ms */
+#define FADE 320                        /* 20 ms: fade on interruption */
+#define LEAD 2                          /* silent periods before the sound: the switch-on click does not coincide with the start */
+#define TAIL 3                          /* silent periods at the end, before the output is turned off */
+#define GAP_US 400000                   /* pause between repeats */
+#define PEAK 0.708                      /* −3 dBFS for generators */
 
 enum { SRC_NONE, SRC_SIREN, SRC_CHIME, SRC_TONE, SRC_FILE };
 enum { F_PCM16 = 1, F_PCM8, F_ALAW, F_ULAW };
@@ -64,42 +64,42 @@ enum { F_PCM16 = 1, F_PCM8, F_ALAW, F_ULAW };
 struct src {
     int kind;
     char name[48];
-    double t, dur;                      /* генераторы: время от начала и длительность, с */
+    double t, dur;                      /* generators: time from the start and duration, s */
     double ph, ph2, hz;
-    /* файл */
+    /* file */
     char path[128];
     FILE *f;
-    long data_off, data_len, left;      /* начало и длина данных, сколько байт ещё не прочитано */
-    int fmt, ch, rate, bps;             /* bps — байт на отсчёт одного канала */
+    long data_off, data_len, left;      /* start and length of data, how many bytes are not read yet */
+    int fmt, ch, rate, bps;             /* bps — bytes per sample of one channel */
     unsigned char buf[2048];
     unsigned bpos, blen;
-    double frac;                        /* ресемплер: позиция между x0 и x1 */
+    double frac;                        /* resampler: position between x0 and x1 */
     int x0, x1, eof;
 };
 
 static struct spk_cfg sc;
-static double talk_gain_db;             /* усиление АРУ разговора сейчас (для состояния) */
+static double talk_gain_db;             /* current talk AGC gain (for the state) */
 static pthread_t th;
 static int th_on;
 static volatile int th_stop;
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 
-static struct {                         /* под mtx */
+static struct {                         /* under mtx */
     int pending;                        /* 1 — play, 2 — stop */
     char what[48];
     int sec, vol, repeat;
 } req;
 
-static struct {                         /* под mtx */
+static struct {                         /* under mtx */
     char playing[48];
     double since;
     unsigned long count, errors;
     char last[48], error[128];
 } st;
 
-/* ---------------------------------------------------------------- состояние */
+/* ---------------------------------------------------------------- state */
 
-static int st_dirty;                    /* файл состояния не записался; только поток динамика */
+static int st_dirty;                    /* the state file was not written; speaker thread only */
 
 static void state_write(void)
 {
@@ -135,7 +135,7 @@ static void state_write(void)
             return;
         }
     }
-    st_dirty = 1;                       /* на диске прежнее состояние: поток запишет снова */
+    st_dirty = 1;                       /* the previous state is on disk: the thread will write again */
     if (msg_due(&wr_log, 10))
         msg("speaker: cannot write %s (through .tmp): %s", SPK_STATE, strerror(errno));
 }
@@ -154,7 +154,7 @@ static void set_error(const char *fmt, ...)
     msg("speaker: %s", st.error);
 }
 
-/* ---------------------------------------------------------------- команды */
+/* ---------------------------------------------------------------- commands */
 
 static int clampi(int v, int lo, int hi)
 {
@@ -173,7 +173,7 @@ int spk_play(const char *what, int sec, int vol, int repeat)
     return th_on ? 0 : -1;
 }
 
-/* 1 — пришла команда, которая прерывает текущее проигрывание. */
+/* 1 — a command arrived that interrupts the current playback. */
 static int spk_command(void)
 {
     char b[512], *line, *save;
@@ -225,7 +225,7 @@ static int spk_command(void)
     if (cfg_changed)
         msg("speaker: %s, volume %d, max %d, talk volume %d, talk AGC %s", sc.on ? "on" : "off", sc.volume, sc.max,
             sc.talk_volume, sc.talk_agc ? "on" : "off");
-    if (cfg_changed && !sc.on && !stop) {      /* выключили — текущее проигрывание прервать */
+    if (cfg_changed && !sc.on && !stop) {      /* turned off — interrupt the current playback */
         stop = 1;
         play = 0;
     }
@@ -241,7 +241,7 @@ static int spk_command(void)
     return play || stop;
 }
 
-/* ---------------------------------------------------------------- источники */
+/* ---------------------------------------------------------------- sources */
 
 static int alaw2lin(unsigned char a)
 {
@@ -274,7 +274,7 @@ static int rd_le(const unsigned char *p, int n)
     return n == 2 ? (int)(p[0] | p[1] << 8) : (int)(p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24);
 }
 
-/* Разбор WAV: fmt и data. 0 — можно играть. */
+/* WAV parsing: fmt and data. 0 — can be played. */
 static int wav_open(struct src *s)
 {
     unsigned char h[12], ch[8], fmt[16];
@@ -297,7 +297,7 @@ static int wav_open(struct src *s)
             s->ch = rd_le(fmt + 2, 2);
             s->rate = rd_le(fmt + 4, 4);
             bits = rd_le(fmt + 14, 2);
-            if (tag == 0xfffe && len >= 40) {          /* WAVE_FORMAT_EXTENSIBLE: подтип — первые 2 байта GUID */
+            if (tag == 0xfffe && len >= 40) {          /* WAVE_FORMAT_EXTENSIBLE: subtype — first 2 bytes of the GUID */
                 unsigned char ext[24];
 
                 if (fread(ext, 1, 24, s->f) == 24)
@@ -330,7 +330,7 @@ static int wav_open(struct src *s)
     return 0;
 }
 
-/* Следующий отсчёт файла (каналы сведены в моно); 0 — конец. */
+/* Next sample of the file (channels mixed to mono); 0 — end. */
 static int file_sample(struct src *s, int *out)
 {
     int c, acc = 0;
@@ -339,7 +339,7 @@ static int file_sample(struct src *s, int *out)
         const unsigned char *p;
         int v;
 
-        if (s->bpos + s->bps > s->blen) {         /* left — сколько байт данных ещё не прочитано из файла */
+        if (s->bpos + s->bps > s->blen) {         /* left — how many data bytes are not yet read from the file */
             size_t want = sizeof(s->buf);
 
             if ((long)want > s->left)
@@ -437,7 +437,7 @@ static int src_open(struct src *s, const char *what, int sec)
                 return -1;
             }
         } else {
-            s->fmt = F_ALAW, s->bps = 1, s->ch = 1, s->rate = 8000, s->data_off = 0;   /* сырой .g711a */
+            s->fmt = F_ALAW, s->bps = 1, s->ch = 1, s->rate = 8000, s->data_off = 0;   /* raw .g711a */
             fseek(s->f, 0, SEEK_END);
             s->data_len = ftell(s->f);
         }
@@ -457,7 +457,7 @@ static void src_close(struct src *s)
     s->f = NULL;
 }
 
-/* Плавный край генератора: 10 мс в начале и в конце. */
+/* Smooth edge of the generator: 10 ms at the start and at the end. */
 static double edge(double t, double dur)
 {
     double e = 0.01;
@@ -469,7 +469,7 @@ static double edge(double t, double dur)
     return 1;
 }
 
-/* Заполнить n отсчётов (float −1..1); вернуть сколько заполнено, меньше n — конец источника. */
+/* Fill n samples (float −1..1); return how many were filled, fewer than n — end of the source. */
 static int src_fill(struct src *s, float *o, int n)
 {
     int i;
@@ -480,7 +480,7 @@ static int src_fill(struct src *s, float *o, int n)
 
         switch (s->kind) {
         case SRC_SIREN: {
-            /* вой: частота по синусу 700..1600 Гц, период 1.6 с, начало снизу */
+            /* wail: frequency by a sine 700..1600 Hz, period 1.6 s, starting from the bottom */
             double f = 1150 - 450 * cos(2 * M_PI * t / 1.6);
 
             if (t >= s->dur)
@@ -490,7 +490,7 @@ static int src_fill(struct src *s, float *o, int n)
             break;
         }
         case SRC_CHIME: {
-            /* «дзинь» E6 1319 Гц с 0 с, «дон» C6 1047 Гц с 0.55 с; вторая гармоника 25 %, затухание экспонентой */
+            /* "ding" E6 1319 Hz from 0 s, "dong" C6 1047 Hz from 0.55 s; second harmonic 25 %, exponential decay */
             double a = 0, b = 0;
 
             if (t >= s->dur)
@@ -537,7 +537,7 @@ static int src_fill(struct src *s, float *o, int n)
     return n;
 }
 
-/* ---------------------------------------------------------------- вывод */
+/* ---------------------------------------------------------------- output */
 
 static int out_on;
 
@@ -594,51 +594,51 @@ static double vol_gain(int v)
     return v <= 0 ? 0 : pow(10, (v - 100) * 0.4 / 20);
 }
 
-/* ---------------------------------------------------------------- разговор (домофон): голос из WebRTC */
+/* ---------------------------------------------------------------- talk (intercom): voice from WebRTC */
 
 /*
- * webrtc.c отдаёт сюда полезную нагрузку RTP PCMA от браузера (spk_talk). Здесь: A-law → 16 бит, 8 → 16 кГц
- * (линейно), в кольцевой буфер. Говорит один: пока идут пакеты от одной сессии (TALK_HOLD), другие не слышны.
- * Разговор важнее всего остального: подсказка или сирена прерываются, команды play ждут конца разговора.
- * Голос считается начавшимся, когда пик пакета выше TALK_GATE (браузер с выключенной дорожкой шлёт тишину,
- * усилитель на неё не включаем), и кончившимся через TALK_END без голоса.
- * Буфер против дребезга сети: проигрывание стартует, когда накоплено TALK_PREBUF; опустел — тишина и снова
- * накопление; больше TALK_MAX — выбрасываются тихие периоды (паузы), больше TALK_HARD — любые: задержка не
- * растёт от открытия вывода, дребезга и разницы часов, а начало фразы не съедается.
- * Громкость разговора — spk_talk_volume (не spk_volume подсказок), перед ней АРУ с ограничителем (spk_talk_agc):
- * голос из браузера бывает и −30, и −5 dBFS в пиках, динамик маленький — нужен ровный громкий уровень.
- * Эхо: если захват идёт с AEC (audio_aec_on) — полный дуплекс, микрофон не глушится.
- * Без AEC — полудуплекс: на время разговора и TALK_TAIL после звук микрофона камеры глушится (audio_mute) —
- * в живом звуке и в записи, иначе хозяин слышит своё эхо из динамика.
+ * webrtc.c passes the RTP PCMA payload from the browser here (spk_talk). Here: A-law → 16 bit, 8 → 16 kHz
+ * (linear), into a ring buffer. One speaks: while packets come from one session (TALK_HOLD), others are not heard.
+ * Talk is more important than everything else: a prompt or siren is interrupted, play commands wait for the talk to end.
+ * Voice counts as started when the packet peak is above TALK_GATE (a browser with the track off sends silence,
+ * we do not turn on the amplifier for it), and as ended after TALK_END without voice.
+ * Buffer against network jitter: playback starts when TALK_PREBUF is accumulated; emptied — silence and
+ * accumulation again; more than TALK_MAX — quiet periods (pauses) are dropped, more than TALK_HARD — any: the delay does not
+ * grow from opening the output, jitter and clock difference, and the start of a phrase is not eaten.
+ * Talk volume — spk_talk_volume (not the spk_volume of prompts), before it AGC with a limiter (spk_talk_agc):
+ * voice from the browser can be −30 or −5 dBFS at peaks, the speaker is small — an even loud level is needed.
+ * Echo: if capture runs with AEC (audio_aec_on) — full duplex, the microphone is not muted.
+ * Without AEC — half duplex: for the duration of the talk and TALK_TAIL after it the camera microphone audio is muted (audio_mute) —
+ * in live audio and in the recording, otherwise the owner hears their own echo from the speaker.
  */
-#define TALK_RING 16384                 /* отсчётов 16 кГц: ~1 с */
-#define TALK_GATE 300                   /* пик пакета: ~−40 dBFS */
-#define TALK_HOLD 1.0                   /* с: другая сессия не перебивает */
-#define TALK_END 1.5                    /* с без голоса — конец разговора */
-#define TALK_PREBUF (3 * PERIOD)        /* 60 мс */
-#define TALK_MAX (8 * PERIOD)           /* 160 мс: больше — выбрасывать паузы */
-#define TALK_HARD (25 * PERIOD)         /* 500 мс: больше — выбрасывать и голос */
+#define TALK_RING 16384                 /* 16 kHz samples: ~1 s */
+#define TALK_GATE 300                   /* packet peak: ~−40 dBFS */
+#define TALK_HOLD 1.0                   /* s: another session does not cut in */
+#define TALK_END 1.5                    /* s without voice — end of the talk */
+#define TALK_PREBUF (3 * PERIOD)        /* 60 ms */
+#define TALK_MAX (8 * PERIOD)           /* 160 ms: more — drop pauses */
+#define TALK_HARD (25 * PERIOD)         /* 500 ms: more — drop voice too */
 #define TALK_TAIL_US 300000ULL
-/* АРУ разговора: голос из браузера подтягивается к TALK_AGC_TARGET (RMS периода 20 мс), не больше TALK_AGC_MAX;
- * тише TALK_AGC_FLOOR (пауза, шум) усиление не растёт; убавляется быстро (атака), прибавляется медленно.
- * Ограничитель: пик после усиления не выше TALK_LIMIT — мгновенно, с плавным возвратом. */
-#define TALK_AGC_TARGET -14.0           /* dBFS RMS: пики речи около −3 */
-#define TALK_AGC_MAX 18.0               /* дБ */
+/* Talk AGC: voice from the browser is pulled to TALK_AGC_TARGET (RMS of a 20 ms period), no more than TALK_AGC_MAX;
+ * below TALK_AGC_FLOOR (pause, noise) the gain does not grow; it is decreased fast (attack), increased slowly.
+ * Limiter: peak after gain no higher than TALK_LIMIT — instantly, with a smooth return. */
+#define TALK_AGC_TARGET -14.0           /* dBFS RMS: speech peaks around −3 */
+#define TALK_AGC_MAX 18.0               /* dB */
 #define TALK_AGC_MIN -6.0
 #define TALK_AGC_FLOOR -50.0            /* dBFS RMS */
-#define TALK_AGC_UP 6.0                 /* дБ/с */
-#define TALK_LIMIT 0.89                 /* −1 dBFS */          /* глушение микрофона после разговора: хвост буфера вывода и комнаты */
+#define TALK_AGC_UP 6.0                 /* dB/s */
+#define TALK_LIMIT 0.89                 /* −1 dBFS */          /* microphone muting after the talk: tail of the output buffer and of the room */
 
-static struct {                         /* под mtx */
+static struct {                         /* under mtx */
     int16_t ring[TALK_RING];
-    unsigned head, fill;                /* head — откуда читать */
-    int who, prev;                      /* сессия-говорящий; последний отсчёт 8 кГц (для интерполяции) */
+    unsigned head, fill;                /* head — where to read from */
+    int who, prev;                      /* the talking session; last 8 kHz sample (for interpolation) */
     double last_pkt, last_voice;
     unsigned long pkts, dropped, dropped_quiet;
-    int peak_max;                       /* наибольший пик пакета с последнего отчёта (диагностика) */
-    unsigned long pkts_rep;             /* pkts на момент последнего отчёта */
+    int peak_max;                       /* largest packet peak since the last report (diagnostics) */
+    unsigned long pkts_rep;             /* pkts at the moment of the last report */
     double t_rep;
-    int talking;                        /* поток в talk(): выброшенное считается, иначе буфер просто короткий */
+    int talking;                        /* the thread is in talk(): what is dropped is counted, otherwise the buffer is just short */
 } tk = { .who = -1 };
 
 int spk_talk_ok(void)
@@ -669,7 +669,7 @@ void spk_talk(int who, const uint8_t *alaw, int n)
 
         if (a > peak)
             peak = a;
-        if (tk.fill + 2 > (tk.talking ? TALK_RING : TALK_MAX)) {    /* вне разговора (тишина) — не копить */
+        if (tk.fill + 2 > (tk.talking ? TALK_RING : TALK_MAX)) {    /* outside a talk (silence) — do not accumulate */
             tk.head = (tk.head + 2) % TALK_RING;
             tk.fill -= 2;
             if (tk.talking)
@@ -688,7 +688,7 @@ void spk_talk(int who, const uint8_t *alaw, int n)
     pthread_mutex_unlock(&mtx);
 }
 
-/* Раз в 2 с, пока идут пакеты голоса: сколько и какой пик — видно, доходит ли голос и не ниже ли он порога. */
+/* Every 2 s while voice packets arrive: how many and what peak — shows whether the voice gets through and is not below the threshold. */
 static void talk_report(void)
 {
     double t = now_sec();
@@ -711,7 +711,7 @@ static void talk_report(void)
             pk ? 20 * log10(pk / 32768.0) : -99.0, 20 * log10(TALK_GATE / 32768.0));
 }
 
-static int talk_pending(void)          /* голос пошёл, буфер ещё копится: проверять чаще */
+static int talk_pending(void)          /* voice has started, the buffer is still filling: check more often */
 {
     return tk.who >= 0 && now_sec() - tk.last_voice < 0.3;
 }
@@ -733,7 +733,7 @@ static void talk(void)
     int i, run = 0, who;
     double g, t0 = now_sec();
     unsigned long long mute_from = (unsigned long long)(t0 * 1e6);
-    int half = !audio_aec_on();         /* без AEC — полудуплекс: микрофон глушится, иначе хозяин слышит эхо */
+    int half = !audio_aec_on();         /* without AEC — half duplex: the microphone is muted, otherwise the owner hears an echo */
     unsigned long p0, d0, q0;
 
     pthread_mutex_lock(&mtx);
@@ -755,7 +755,7 @@ static void talk(void)
     while (!th_stop && sc.on) {
         int have;
 
-        spk_command();                  /* громкость и stop — сразу; play подождёт конца разговора */
+        spk_command();                  /* volume and stop — at once; play will wait for the talk to end */
         talk_report();
         pthread_mutex_lock(&mtx);
         if (req.pending == 2) {
@@ -766,8 +766,8 @@ static void talk(void)
             pthread_mutex_unlock(&mtx);
             break;
         }
-        /* Задержка выросла (открытие вывода, дребезг сети, разница часов): выбрасывать тихие периоды — паузы между
-         * словами; голос — только если задержка больше TALK_HARD. */
+        /* The delay has grown (opening the output, network jitter, clock difference): drop quiet periods — pauses between
+         * words; voice — only if the delay is more than TALK_HARD. */
         while (tk.fill > TALK_MAX) {
             int q = 1;
 
@@ -803,16 +803,16 @@ static void talk(void)
             }
             rms_db = 10 * log10(e / PERIOD + 1e-12);
             if (sc.talk_agc) {
-                want = rms_db > TALK_AGC_FLOOR ? TALK_AGC_TARGET - rms_db : agc_db;   /* в паузе — держать */
+                want = rms_db > TALK_AGC_FLOOR ? TALK_AGC_TARGET - rms_db : agc_db;   /* in a pause — hold */
                 if (want > TALK_AGC_MAX)
                     want = TALK_AGC_MAX;
                 if (want < TALK_AGC_MIN)
                     want = TALK_AGC_MIN;
                 if (want < agc_db)
-                    agc_db = want;                                   /* атака — сразу */
+                    agc_db = want;                                   /* attack — at once */
                 else if (want > agc_db)
                     agc_db = fmin(want, agc_db + TALK_AGC_UP * PERIOD / RATE);
-                /* ограничитель: пик периода после усиления — не выше TALK_LIMIT */
+                /* limiter: period peak after gain — no higher than TALK_LIMIT */
                 if (pk > 0 && pk * pow(10, agc_db / 20) > TALK_LIMIT)
                     agc_db = 20 * log10(TALK_LIMIT / pk);
             } else {
@@ -820,7 +820,7 @@ static void talk(void)
             }
             talk_gain_db = agc_db;
             g = vol_gain(sc.talk_volume);
-            for (i = 0; i < PERIOD; i++) {      /* усиление плавно по периоду */
+            for (i = 0; i < PERIOD; i++) {      /* gain smoothly across the period */
                 double k = pow(10, (g0 + (agc_db - g0) * (i + 1) / PERIOD) / 20) * g, v = ob[i] * k;
 
                 ob[i] = v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)lrint(v);
@@ -851,7 +851,7 @@ done:
         p0, d0 / 16, q0 / 16);
 }
 
-/* Проиграть одно задание. 1 — прервано новой командой (она в req), 0 — доиграно, −1 — ошибка. */
+/* Play one job. 1 — interrupted by a new command (it is in req), 0 — played to the end, −1 — error. */
 static int play(const char *what, int sec, int vol, int repeat)
 {
     struct src s;
@@ -896,7 +896,7 @@ static int play(const char *what, int sec, int vol, int repeat)
                 if (!fade)
                     fade = FADE;
             }
-            g = vol_gain(vol >= 0 ? vol : sc.volume);   /* volume на ходу — плавно за период */
+            g = vol_gain(vol >= 0 ? vol : sc.volume);   /* volume on the fly — smoothly over a period */
             for (i = 0; i < n; i++) {
                 double k = g_cur + (g - g_cur) * (i + 1) / n, v;
 
@@ -972,7 +972,7 @@ int spk_start(const struct spk_cfg *c)
 {
     sc = *c;
     unlink(SPK_CMD);
-    hal_ao_stop();                      /* до первого запуска — «усилитель выключить»: он мог остаться включённым */
+    hal_ao_stop();                      /* before the first start — "turn the amplifier off": it may have stayed on */
     th_stop = 0;
     if (pthread_create(&th, NULL, spk_thread, NULL)) {
         msg("speaker: cannot start thread");

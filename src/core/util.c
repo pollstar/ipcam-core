@@ -1,5 +1,5 @@
 /*
- * util.c — общее для модулей vrec: лог, часы, каталоги, память, запись файла через временный.
+ * util.c — shared by vrec modules: log, clock, directories, memory, writing a file via a temporary one.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -13,9 +13,9 @@
 
 #include "core/ipcam.h"
 
-/* Строка лога "[<метка> <время>] <текст>\n" одной записью в stderr: в /tmp/app.log идут и потоки vrec, и stdout
- * библиотек (libISP) — запись по частям они разрывали. Длинное сообщение не обрезается: память под его размер;
- * если её не дали — обрезается до буфера с "..." в конце. */
+/* Log line "[<tag> <time>] <text>\n" as one write to stderr: both vrec threads and the stdout of libraries (libISP)
+ * go into /tmp/app.log — they used to tear apart a write done in parts. A long message is not truncated: memory for its size;
+ * if it is not given — it is truncated to the buffer with "..." at the end. */
 void vmsg(const char *tag, const char *fmt, va_list ap)
 {
     char st[512], *b = st;
@@ -29,7 +29,7 @@ void vmsg(const char *tag, const char *fmt, va_list ap)
     n = vsnprintf(st + k, sizeof(st) - k, fmt, ap);
     if (n < 0)
         n = 0;
-    if (n > (int)sizeof(st) - k - 1) {  /* не поместилось (последний байт — под перевод строки) */
+    if (n > (int)sizeof(st) - k - 1) {  /* did not fit (the last byte is for the newline) */
         if ((b = malloc(k + n + 1))) {
             memcpy(b, st, k);
             vsnprintf(b + k, n + 1, fmt, ap2);
@@ -41,7 +41,7 @@ void vmsg(const char *tag, const char *fmt, va_list ap)
     }
     va_end(ap2);
     b[k + n] = '\n';
-    fwrite(b, 1, k + n + 1, stderr);    /* stderr без буфера: один системный вызов */
+    fwrite(b, 1, k + n + 1, stderr);    /* stderr is unbuffered: one system call */
     if (b != st)
         free(b);
 }
@@ -55,9 +55,9 @@ void msg(const char *fmt, ...)
     va_end(ap);
 }
 
-/* Закрыть временный файл и поставить на место; после ошибки записи — удалить, старый файл остаётся. Ошибка
- * средней порции буфера до fclose может не дойти, поэтому ещё ferror. 0 — файл на месте, -1 — нет: в errno —
- * причина от fclose или rename, а если упала только средняя порция (её errno уже затёрт) — EIO. */
+/* Close the temporary file and put it in place; after a write error — delete it, the old file stays. An error
+ * of a middle portion of the buffer may not reach fclose, hence ferror as well. 0 — the file is in place, -1 — not: errno holds
+ * the reason from fclose or rename, and if only a middle portion failed (its errno already overwritten) — EIO. */
 int file_commit(FILE *f, const char *tmp, const char *path)
 {
     int bad = ferror(f), e = 0;
@@ -75,8 +75,8 @@ int file_commit(FILE *f, const char *tmp, const char *path)
     return -1;
 }
 
-/* Сообщение не чаще раза в sec секунд: 1 — пора (время в *last обновлено). *last == 0 — ещё не было: пора сразу,
- * в том числе в первые секунды после загрузки (часы — время от загрузки). */
+/* A message no more often than once in sec seconds: 1 — time to (the time in *last is updated). *last == 0 — none yet: time to right away,
+ * including the first seconds after boot (the clock is time since boot). */
 int msg_due(double *last, double sec)
 {
     double t = now_sec();
@@ -112,15 +112,15 @@ void parent_rmdir(const char *path)
 
 int mkdir_p(const char *path)
 {
-    char tmp[320];                      /* вызывающие собирают пути в буферах до 300 байт */
+    char tmp[320];                      /* callers build paths in buffers of up to 300 bytes */
     char *p;
 
-    if (!path[0]) {                     /* цикл ниже начинается со второго байта */
+    if (!path[0]) {                     /* the loop below starts from the second byte */
         errno = ENOENT;
         return -1;
     }
     if ((unsigned)snprintf(tmp, sizeof(tmp), "%s", path) >= sizeof(tmp)) {
-        errno = ENAMETOOLONG;           /* обрезанный путь — это другой каталог */
+        errno = ENAMETOOLONG;           /* a truncated path is a different directory */
         return -1;
     }
     for (p = tmp + 1; *p; p++) {
@@ -134,9 +134,9 @@ int mkdir_p(const char *path)
     return mkdir(tmp, 0755) && errno != EEXIST ? -1 : 0;
 }
 
-/* Пул ION держит освобождённые страницы прошлых запусков (до ~12 МБ): MemAvailable их не считает, хотя
- * ядро вернёт их по требованию. Сбросить пул, чтобы MemAvailable показал реальный запас (нужен debugfs,
- * его монтирует start.sh; без него проверка только строже). */
+/* The ION pool holds pages freed by previous runs (up to ~12 MB): MemAvailable does not count them, although
+ * the kernel will return them on demand. Drop the pool so that MemAvailable shows the real headroom (needs debugfs,
+ * mounted by start.sh; without it the check is only stricter). */
 #define ION_POOL_SHRINK "/sys/kernel/debug/ion/heaps/sys_user_shrink"
 
 void ion_pool_drop(void)
@@ -146,7 +146,7 @@ void ion_pool_drop(void)
     if (fd < 0)
         return;
     if (write(fd, "1000000", 7) < 0) {
-        /* не страшно: проверка будет строже */
+        /* not a problem: the check will be stricter */
     }
     close(fd);
 }

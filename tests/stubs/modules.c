@@ -1,6 +1,6 @@
 /*
- * Общий модуль, которого в src/core ещё нет (src/plat-pending/README.md): zoom.c. Без него набор с FEAT_ZOOM не
- * линкуется. Перенесён — раздел отсюда убрать, иначе линковка скажет про двойное определение.
+ * A common module that is not yet in src/core (src/plat-pending/README.md): zoom.c. Without it a set with FEAT_ZOOM does not
+ * link. Once ported — remove the section from here, otherwise linking will report a duplicate definition.
  */
 #include <string.h>
 

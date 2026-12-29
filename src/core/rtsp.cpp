@@ -1,36 +1,36 @@
 /*
- * RTSP-сервер для vrec на live555 (ROADMAP_SD 5.4). Интерфейс и общая схема — rtsp.h.
+ * RTSP server for vrec on live555 (ROADMAP_SD 5.4). The interface and overall scheme are in rtsp.h.
  *
- * Потоки: поток кодера (vrec) кладёт кадр в кольцо кадров конвейера (ring.c, ROADMAP_SD 5.45) и вызывает
- * rtsp_frame() — тот будит поток live555 байтом в pipe (select() в live555 будит только сокет/fd, triggerEvent
- * его не прерывает). Поток live555 — читатель кольца: забирает кадры по номеру со своей позиции, копирует
- * очередной кадр в свой буфер (NAL-юниты отдаются по одному за несколько проходов планировщика, а кольцо за
- * это время может затереть кадр), режет его на NAL-юниты и отдаёт H264VideoStreamDiscreteFramer →
- * H264VideoRTPSink. Своей очереди кадров нет: память под видео — один буфер на поток размером с кадр.
+ * Threads: the encoder thread (vrec) puts a frame into the pipeline frame ring (ring.c, ROADMAP_SD 5.45) and calls
+ * rtsp_frame() — that wakes the live555 thread with a byte into a pipe (only a socket/fd wakes select() in live555, triggerEvent
+ * does not interrupt it). The live555 thread is a reader of the ring: it takes frames by number from its position, copies
+ * the next frame into its own buffer (NAL units are handed out one at a time over several scheduler passes, and the ring may
+ * overwrite the frame in that time), splits it into NAL units and gives them to H264VideoStreamDiscreteFramer →
+ * H264VideoRTPSink. There is no frame queue of its own: the memory for video is one frame-sized buffer per stream.
  *
- * Потоков (конвейеров vrec) может быть несколько, у каждого свой путь, очередь и pipe — struct Stream.
- * Один источник на всех клиентов потока (reuseFirstSource): кадры копируются один раз.
- * Источник создаётся на SETUP и закрывается с последней сессией. Поток live555 будится, только пока хотя бы
- * один клиент в PLAY: клиент, бросивший сессию после SETUP (VLC при неудачной попытке по UDP), держит
- * источник до таймаута сессии (65 с). Первый клиент в PLAY начинает с ключевого кадра, который придёт после
- * этого (он запрашивается), а не со старых кадров кольца: иначе клиент отставал бы на их длительность.
- * Новому клиенту нужен ключевой кадр — rtsp_need_idr() сообщает vrec, тот вызывает AW_MPI_VENC_RequestIDR.
- * Перед каждым IDR вставляются SPS/PPS, если кодер их сам не положил: клиенты, подключившиеся позже,
- * и плееры, не читающие sprop-parameter-sets из SDP, начинают показывать с первого же I-кадра.
- * Если клиент не успевает — источник отстал от кодера больше чем на 1.5 с или кольцо затёрло кадр, которого он
- * ещё не забрал, — источник пропускает всё до следующего I-кадра (он запрашивается); памяти такой клиент не держит.
+ * There may be several streams (vrec pipelines), each with its own path, queue and pipe — struct Stream.
+ * One source for all clients of a stream (reuseFirstSource): frames are copied once.
+ * The source is created on SETUP and closed with the last session. The live555 thread is woken only while at least
+ * one client is in PLAY: a client that abandoned the session after SETUP (VLC after a failed UDP attempt) holds
+ * the source until the session timeout (65 s). The first client in PLAY starts from a keyframe that comes after
+ * that (it is requested), not from old frames of the ring: otherwise the client would lag by their duration.
+ * A new client needs a keyframe — rtsp_need_idr() tells vrec, which calls AW_MPI_VENC_RequestIDR.
+ * Before each IDR SPS/PPS are inserted, if the encoder did not put them itself: clients that connect later
+ * and players that do not read sprop-parameter-sets from SDP start showing from the very first I-frame.
+ * If a client cannot keep up — the source lags the encoder by more than 1.5 s, or the ring overwrote a frame it
+ * has not taken yet — the source skips everything until the next I-frame (it is requested); such a client holds no memory.
  *
- * RTP по TCP: если send() клиенту не проходит за 3 с (RTPINTERFACE_BLOCKING_WRITE_TIMEOUT_MS в
- * tools/build_live555.sh, у live555 по умолчанию 500 мс), live555 снимает с сокета RTP, а RTSP-сессия
- * остаётся (клиент висит без кадров). Патч tools/live555-patches/0001 пишет это в лог и закрывает соединение,
- * чтобы клиент переподключился. Реже это случается с бо́льшим SO_SNDBUF клиентских сокетов (TCP_SNDBUF):
- * всплеск даёт I-кадр, который запрашивается при каждом новом клиенте.
+ * RTP over TCP: if send() to a client does not go through in 3 s (RTPINTERFACE_BLOCKING_WRITE_TIMEOUT_MS in
+ * tools/build_live555.sh, the live555 default is 500 ms), live555 removes RTP from the socket, while the RTSP session
+ * stays (the client hangs without frames). Patch tools/live555-patches/0001 logs this and closes the connection,
+ * so that the client reconnects. This happens less often with a larger SO_SNDBUF of client sockets (TCP_SNDBUF):
+ * the burst comes from the I-frame that is requested for every new client.
  *
- * Звук (ROADMAP_SD 5.20): у каждого потока вторая подсессия со своей очередью (struct Audio), источник
- * AudioSource отдаёт пакет кодера целиком. AAC — MPEG4GenericRTPSink (RFC 3640, AAC-hbr), заголовок ADTS
- * снимается, config для SDP — AudioSpecificConfig из частоты; G.711 A-law — SimpleRTPSink, PCMA (PT 8).
- * Метки времени звука переводятся в настенные по привязке видео этого потока (Stream::off): плеер сводит
- * звук с картинкой по RTCP SR, и у обеих подсессий должна быть одна шкала.
+ * Audio (ROADMAP_SD 5.20): each stream has a second subsession with its own queue (struct Audio), the source
+ * AudioSource hands out an encoder packet whole. AAC — MPEG4GenericRTPSink (RFC 3640, AAC-hbr), the ADTS header
+ * is stripped, config for SDP is AudioSpecificConfig from the sample rate; G.711 A-law — SimpleRTPSink, PCMA (PT 8).
+ * Audio timestamps are converted to wall-clock ones by the video anchoring of this stream (Stream::off): the player aligns
+ * sound with picture by RTCP SR, and both subsessions must have one time scale.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -58,10 +58,10 @@
 
 namespace {
 
-const unsigned MAX_NAL_SIZE     = 512 * 1024;  /* OutPacketBuffer: больше I-кадра 1080p на разумном битрейте */
-const unsigned TCP_SNDBUF       = 256 * 1024;  /* пара I-кадров 1080p при 2 Мбит/с; ядро урежет до wmem_max */
-const uint64_t LAG_MAX_US = 1500000;           /* источник отстал от кодера больше — дальше с нового I-кадра */
-const unsigned AUDIO_QUEUE_MAX  = 64;          /* пакетов звука в очереди (AAC 16 кГц — 4 с) */
+const unsigned MAX_NAL_SIZE     = 512 * 1024;  /* OutPacketBuffer: larger than a 1080p I-frame at a reasonable bitrate */
+const unsigned TCP_SNDBUF       = 256 * 1024;  /* a couple of 1080p I-frames at 2 Mbit/s; the kernel will trim to wmem_max */
+const uint64_t LAG_MAX_US = 1500000;           /* the source lagged the encoder by more — continue from a new I-frame */
+const unsigned AUDIO_QUEUE_MAX  = 64;          /* audio packets in the queue (AAC 16 kHz — 4 s) */
 
 struct Frame {
     uint8_t *buf;
@@ -75,39 +75,39 @@ struct Nal {
     unsigned len;
 };
 
-/* Звук потока. Поля до sessions — общие с потоком звука, только под mtx. */
+/* Audio of a stream. Fields up to sessions are shared with the audio thread, only under mtx. */
 struct Audio {
     pthread_mutex_t mtx;
     std::deque<Frame> q;
     bool consumer;
     int clients;
 
-    std::set<unsigned> sessions;    /* только поток live555 */
+    std::set<unsigned> sessions;    /* live555 thread only */
     int pipe[2];
 };
 
-/* Поток H.264 одного конвейера. Поля до sessions — общие с потоком кодера, только под mtx. */
+/* H.264 stream of one pipeline. Fields up to sessions are shared with the encoder thread, only under mtx. */
 struct Stream {
     pthread_mutex_t mtx;
-    struct ring *ring;      /* кольцо кадров конвейера или NULL (rtsp_ring); источник читает его под mtx */
-    unsigned ring_gen;      /* растёт с каждым новым кольцом: номера кадров начинаются заново */
-    bool consumer;          /* источник live555 существует (есть клиент) */
-    bool restart;           /* источнику: начать с ключевого кадра с номером не меньше start_min */
-    uint64_t start_min;     /* номер следующего кадра кольца на момент PLAY (или SETUP): IDR для клиента — после */
-    bool need_idr;          /* попросить у кодера IDR */
-    int clients;            /* сессий в PLAY; поток live555 будится только при clients > 0 */
+    struct ring *ring;      /* pipeline frame ring or NULL (rtsp_ring); the source reads it under mtx */
+    unsigned ring_gen;      /* grows with each new ring: frame numbers start over */
+    bool consumer;          /* the live555 source exists (there is a client) */
+    bool restart;           /* to the source: start from a keyframe with a number no less than start_min */
+    uint64_t start_min;     /* number of the next ring frame at the moment of PLAY (or SETUP): the IDR for the client comes after */
+    bool need_idr;          /* ask the encoder for an IDR */
+    int clients;            /* sessions in PLAY; the live555 thread is woken only with clients > 0 */
 
-    std::set<unsigned> sessions;    /* только поток live555 */
+    std::set<unsigned> sessions;    /* live555 thread only */
     std::string path;
     uint8_t sps[256], pps[256];
     unsigned sps_len, pps_len;
     int pipe[2];
 
-    /* Только поток кодера этого конвейера: привязка PTS к настенным часам. */
+    /* Encoder thread of this pipeline only: anchoring of PTS to the wall clock. */
     bool based;
     uint64_t base_pts, last_pts;
     int64_t base_wall;
-    /* Та же привязка для звука: настенное = PTS + off, под mtx (пишет поток кодера, читает поток звука). */
+    /* The same anchoring for audio: wall = PTS + off, under mtx (written by the encoder thread, read by the audio thread). */
     bool off_ok;
     int64_t off;
 
@@ -117,12 +117,12 @@ struct Stream {
 
 Stream g_st[RTSP_MAX_STREAMS];
 int g_nst;
-int g_acodec;                      /* 0 — без звука, 1 — AAC, 2 — G.711A (rtsp_audio) */
+int g_acodec;                      /* 0 — no audio, 1 — AAC, 2 — G.711A (rtsp_audio) */
 unsigned g_arate;
-char g_aconfig[8];                 /* AudioSpecificConfig AAC в hex, для SDP */
+char g_aconfig[8];                 /* AudioSpecificConfig of AAC in hex, for SDP */
 
-/* Только поток live555 (после rtsp_run). */
-BasicTaskScheduler0 *g_sched;      /* SingleStep() публичен только здесь */
+/* live555 thread only (after rtsp_run). */
+BasicTaskScheduler0 *g_sched;      /* SingleStep() is public only here */
 UsageEnvironment *g_env;
 RTSPServer *g_server;
 UserAuthenticationDatabase *g_auth;
@@ -130,7 +130,7 @@ UserAuthenticationDatabase *g_auth;
 pthread_t g_thread;
 volatile char g_quit;
 bool g_running;
-int g_wake[2] = { -1, -1 };        /* разбудить SingleStep при остановке */
+int g_wake[2] = { -1, -1 };        /* wake SingleStep on stop */
 
 void msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void msg(const char *fmt, ...)
@@ -142,8 +142,8 @@ void msg(const char *fmt, ...)
     va_end(ap);
 }
 
-/* Под st->mtx. Клиенту нужен ключевой кадр, который придёт после этого момента: номер запоминается здесь, а не
- * когда проснётся поток live555, — иначе запрошенный для клиента IDR мог бы уже лежать в кольце и считаться старым. */
+/* Under st->mtx. The client needs a keyframe that comes after this moment: the number is remembered here, not
+ * when the live555 thread wakes up — otherwise the IDR requested for the client could already be in the ring and count as old. */
 void restart_locked(Stream *st)
 {
     st->restart = true;
@@ -169,7 +169,7 @@ int pipe_nb(int fd[2])
     return 0;
 }
 
-/* Annex-B → NAL-юниты без стартовых кодов (00 00 01 и 00 00 00 01), хвостовые нули отрезаются. */
+/* Annex-B → NAL units without start codes (00 00 01 and 00 00 00 01), trailing zeros are cut off. */
 void split_nals(const uint8_t *b, unsigned n, std::vector<Nal> &out)
 {
     unsigned i = 0, start = 0;
@@ -192,7 +192,7 @@ void split_nals(const uint8_t *b, unsigned n, std::vector<Nal> &out)
             i++;
         }
     }
-    if (!in) {                      /* без стартовых кодов — считаем весь буфер одним NAL */
+    if (!in) {                      /* no start codes — treat the whole buffer as one NAL */
         if (n)
             out.push_back(Nal{ b, n });
         return;
@@ -203,7 +203,7 @@ void split_nals(const uint8_t *b, unsigned n, std::vector<Nal> &out)
         out.push_back(Nal{ b + start, n - start });
 }
 
-/* ---------- источник: кадры из кольца → NAL-юниты ---------- */
+/* ---------- source: frames from the ring → NAL units ---------- */
 
 class LiveSource : public FramedSource {
 public:
@@ -216,7 +216,7 @@ protected:
         fPts.tv_sec = fPts.tv_usec = 0;
         pthread_mutex_lock(&st->mtx);
         st->consumer = true;
-        fGen = st->ring_gen;            /* «новое кольцо» — только смена после этого момента */
+        fGen = st->ring_gen;            /* "new ring" — only a change after this moment */
         restart_locked(st);
         pthread_mutex_unlock(&st->mtx);
         drain_pipe(st->pipe[0]);
@@ -243,14 +243,14 @@ private:
             s->deliver();
     }
 
-    /* Следующий кадр кольца → fBuf, время — в fPts. false — кадра пока нет (ждём onWake). Под fSt->mtx:
-     * кольцо может сменить или убрать поток кодера (rtsp_ring). Писателя кольца замок не останавливает, поэтому
-     * после копирования — ring_valid(): кадр, затёртый во время копирования, выбрасывается.
-     * Источник не успевает (клиент по TCP не читает): кадр затёрт раньше, чем забран, или источник отстал от
-     * кодера больше чем на LAG_MAX_US — кольцо при записи по событию держит много секунд, и без этого предела
-     * клиент получил бы их пачкой и остался с задержкой. Тогда why — причина, дальше только с нового ключевого
-     * кадра (запрашивается). Нет памяти под кадр — nomem: кадр пропускается до следующего ключевого, IDR не
-     * запрашивается (он не поместился бы так же). */
+    /* Next ring frame → fBuf, time — into fPts. false — no frame yet (we wait for onWake). Under fSt->mtx:
+     * the encoder thread may change or remove the ring (rtsp_ring). The lock does not stop the ring writer, so
+     * after copying — ring_valid(): a frame overwritten during the copy is discarded.
+     * The source cannot keep up (the client does not read over TCP): a frame was overwritten before it was taken, or the source lags
+     * the encoder by more than LAG_MAX_US — with event recording the ring holds many seconds, and without this limit
+     * the client would get them in one batch and stay delayed. Then why is the reason, and on only from a new
+     * keyframe (it is requested). No memory for a frame — nomem: the frame is skipped until the next keyframe, no IDR is
+     * requested (it would not fit either). */
     bool fetch(const char *&why, bool &nomem, bool &key)
     {
         struct ring_frame f, last;
@@ -259,13 +259,13 @@ private:
         int64_t t;
 
         pthread_mutex_lock(&fSt->mtx);
-        r = fSt->off_ok ? fSt->ring : NULL;         /* до привязки PTS к часам (rtsp_frame) время кадра неизвестно */
+        r = fSt->off_ok ? fSt->ring : NULL;         /* until PTS is anchored to the clock (rtsp_frame) the frame time is unknown */
         if (r && fSt->restart) {
             fSt->restart = false;
             fWait = true;
             fMin = fSt->start_min;
         }
-        if (r && fSt->ring_gen != fGen) {           /* новое кольцо: любой ключевой кадр в нём — новый */
+        if (r && fSt->ring_gen != fGen) {           /* new ring: any keyframe in it is new */
             fGen = fSt->ring_gen;
             fWait = true;
             fMin = 0;
@@ -275,7 +275,7 @@ private:
             int ret;
 
             if (fWait) {
-                uint64_t k = ring_seek(r, 0, fMin);    /* самый старый ключевой не раньше fMin */
+                uint64_t k = ring_seek(r, 0, fMin);    /* the oldest keyframe not before fMin */
 
                 if (k == RING_NONE)
                     break;
@@ -299,7 +299,7 @@ private:
                         fCap = f.len + 16384;
                     }
                 }
-                if (f.len > fCap) {                 /* памяти нет: без этого кадра остальные до ключевого не нужны */
+                if (f.len > fCap) {                 /* no memory: without this frame the rest up to a keyframe are of no use */
                     nomem = true;
                     fWait = true;
                     fMin = fSeq + 1;
@@ -320,7 +320,7 @@ private:
             fLen = f.len;
             key = f.key != 0;
             fSeq++;
-            t = (int64_t)f.pts + fSt->off;          /* та же привязка к настенным часам, что у звука */
+            t = (int64_t)f.pts + fSt->off;          /* the same wall clock anchoring as for audio */
             fPts.tv_sec = (time_t)(t / 1000000);
             fPts.tv_usec = (suseconds_t)(t % 1000000);
         }
@@ -328,7 +328,7 @@ private:
         return got;
     }
 
-    /* Следующий кадр → fNals. false, если его пока нет. */
+    /* Next frame → fNals. false if there is none yet. */
     bool nextFrame()
     {
         bool has_sps = false, nomem = false, key = false, got;
@@ -340,7 +340,7 @@ private:
         if (why)
             msg("/%s: client too slow: %s, waiting for key frame", fSt->path.c_str(), why);
         if (nomem) {
-            static time_t last;         /* только поток live555 */
+            static time_t last;         /* live555 thread only */
             time_t now = time(NULL);
 
             if (now - last >= 10) {
@@ -367,7 +367,7 @@ private:
     {
         while (fIdx >= fNals.size())
             if (!nextFrame())
-                return;                 /* ждём onWake */
+                return;                 /* wait for onWake */
 
         const Nal &n = fNals[fIdx++];
         if (n.len > fMaxSize) {
@@ -380,22 +380,22 @@ private:
         }
         memcpy(fTo, n.p, fFrameSize);
         fPresentationTime = fPts;
-        fDurationInMicroseconds = 0;    /* живой источник: темп задаёт кодер */
+        fDurationInMicroseconds = 0;    /* live source: the encoder sets the pace */
         FramedSource::afterGetting(this);
     }
 
     Stream *fSt;
-    uint8_t *fBuf;                      /* текущий кадр: копия из кольца, на неё смотрят fNals */
+    uint8_t *fBuf;                      /* current frame: a copy from the ring, fNals point into it */
     unsigned fCap, fLen;
     struct timeval fPts;
-    uint64_t fSeq, fMin;                /* следующий кадр; при fWait — ключевой с номером не меньше fMin */
+    uint64_t fSeq, fMin;                /* next frame; with fWait — a keyframe with a number no less than fMin */
     unsigned fGen;
     bool fWait;
     std::vector<Nal> fNals;
     size_t fIdx;
 };
 
-/* ---------- сервер: больший буфер отправки клиентским сокетам ---------- */
+/* ---------- server: larger send buffer for client sockets ---------- */
 
 class LiveServer : public RTSPServer {
 public:
@@ -428,7 +428,7 @@ protected:
     }
 };
 
-/* ---------- подсессия: H.264 с одним общим источником ---------- */
+/* ---------- subsession: H.264 with one shared source ---------- */
 
 class LiveSubsession : public OnDemandServerMediaSubsession {
 public:
@@ -444,7 +444,7 @@ protected:
 
     virtual RTPSink *createNewRTPSink(Groupsock *gs, unsigned char pt, FramedSource *)
     {
-        /* SPS/PPS известны заранее — SDP готов без пробного чтения источника. */
+        /* SPS/PPS are known in advance — SDP is ready without a trial read of the source. */
         return H264VideoRTPSink::createNew(envir(), gs, pt, fSt->sps, fSt->sps_len, fSt->pps, fSt->pps_len);
     }
 
@@ -456,8 +456,8 @@ protected:
             rtcpRRHandlerClientData, rtpSeqNum, rtpTimestamp, altHandler, altHandlerClientData);
         if (fSt->sessions.insert(clientSessionId).second) {
             pthread_mutex_lock(&fSt->mtx);
-            fSt->need_idr = true;       /* клиент подключился к уже идущему потоку */
-            if (!fSt->clients)          /* первый в PLAY: источник простаивал, старые кадры кольца не нужны */
+            fSt->need_idr = true;       /* a client joined a stream that is already running */
+            if (!fSt->clients)          /* first in PLAY: the source was idle, old ring frames are not needed */
                 restart_locked(fSt);
             fSt->clients = (int)fSt->sessions.size();
             pthread_mutex_unlock(&fSt->mtx);
@@ -481,7 +481,7 @@ private:
     unsigned fKbps;
 };
 
-/* ---------- звук: источник и подсессия ---------- */
+/* ---------- audio: source and subsession ---------- */
 
 class AudioSource : public FramedSource {
 public:
@@ -529,7 +529,7 @@ private:
         pthread_mutex_lock(&fA->mtx);
         if (fA->q.empty()) {
             pthread_mutex_unlock(&fA->mtx);
-            return;                     /* ждём onWake */
+            return;                     /* wait for onWake */
         }
         f = fA->q.front();
         fA->q.pop_front();
@@ -613,7 +613,7 @@ void *loop(void *)
 {
     g_sched->setBackgroundHandling(g_wake[0], SOCKET_READABLE, on_wake, NULL);
     while (!g_quit)
-        g_sched->SingleStep(500000);    /* 0.5 с — чтобы заметить g_quit; кадры будят select через pipe */
+        g_sched->SingleStep(500000);    /* 0.5 s — to notice g_quit; frames wake select through the pipe */
     return NULL;
 }
 
@@ -665,7 +665,7 @@ void cleanup()
     g_acodec = 0;
 }
 
-/* PTS кодера (мкс, монотонные) → настенное время, как ждёт live555 (RTCP SR). Только поток кодера. */
+/* Encoder PTS (us, monotonic) → wall-clock time, as live555 expects (RTCP SR). Encoder thread only. */
 struct timeval pts_to_wall(Stream *st, uint64_t pts_us)
 {
     struct timeval tv;
@@ -676,9 +676,9 @@ struct timeval pts_to_wall(Stream *st, uint64_t pts_us)
     if (!pts_us)
         return tv;
     t = st->base_wall + (int64_t)(pts_us - st->base_pts);
-    /* Первая привязка, PTS назад или расхождение > 1 с (часы перевёл NTP) — перепривязать. */
+    /* First anchoring, PTS going backwards or a discrepancy > 1 s (NTP changed the clock) — re-anchor. */
     if (!st->based || pts_us < st->last_pts || t - wall > 1000000 || wall - t > 1000000) {
-        if (st->based)                  /* скачок времени у клиентов: видно в логе (зависания VLC, 5.20) */
+        if (st->based)                  /* time jump at the clients: visible in the log (VLC hangs, 5.20) */
             msg("/%s: rebase: pts %s by %lld ms, wall - mapped %+lld ms", st->path.c_str(),
                 pts_us < st->last_pts ? "back" : "step", (long long)((int64_t)pts_us - (int64_t)st->last_pts) / 1000,
                 (long long)(wall - t) / 1000);
@@ -807,13 +807,13 @@ extern "C" int rtsp_audio(int codec, unsigned rate)
     unsigned idx;
 
     if (!g_server || g_running || g_nst)
-        return -1;                      /* только до rtsp_add */
+        return -1;                      /* only before rtsp_add */
     if (codec == 1) {
         for (idx = 0; idx < sizeof(rates) / sizeof(rates[0]) && rates[idx] != rate; idx++)
             ;
         if (idx == sizeof(rates) / sizeof(rates[0]))
             return -1;
-        /* AudioSpecificConfig: object type 2 (AAC-LC, 5 бит), индекс частоты (4 бита), каналов 1 (4 бита), 000. */
+        /* AudioSpecificConfig: object type 2 (AAC-LC, 5 bits), frequency index (4 bits), channels 1 (4 bits), 000. */
         snprintf(g_aconfig, sizeof(g_aconfig), "%02X%02X", (2 << 3) | (idx >> 1), ((idx & 1) << 7) | (1 << 3));
     } else if (codec == 2) {
         if (rate != 8000)
@@ -832,7 +832,7 @@ extern "C" void rtsp_push_audio(const uint8_t *p, unsigned len, uint64_t pts_us)
 
     if (!g_running || !g_acodec)
         return;
-    /* AAC: снять ADTS (7 байт, 9 — с CRC); RTP по RFC 3640 несёт голый кадр. */
+    /* AAC: strip ADTS (7 bytes, 9 with CRC); RTP per RFC 3640 carries the bare frame. */
     if (g_acodec == 1) {
         unsigned h;
 
@@ -859,7 +859,7 @@ extern "C" void rtsp_push_audio(const uint8_t *p, unsigned len, uint64_t pts_us)
             tv.tv_sec = (time_t)(t / 1000000);
             tv.tv_usec = (suseconds_t)(t % 1000000);
         } else {
-            gettimeofday(&tv, NULL);    /* видео ещё не шло: шкала своя, плеер подстроится */
+            gettimeofday(&tv, NULL);    /* no video yet: own time scale, the player will adjust */
         }
         pthread_mutex_unlock(&st->mtx);
 
@@ -868,7 +868,7 @@ extern "C" void rtsp_push_audio(const uint8_t *p, unsigned len, uint64_t pts_us)
             pthread_mutex_unlock(&a->mtx);
             continue;
         }
-        if (a->q.size() >= AUDIO_QUEUE_MAX) {      /* клиент не успевает: старое не нужно */
+        if (a->q.size() >= AUDIO_QUEUE_MAX) {      /* the client cannot keep up: the old is not needed */
             free(a->q.front().buf);
             a->q.pop_front();
         }
@@ -926,9 +926,9 @@ extern "C" void rtsp_ring(int id, struct ring *r)
 
     if (!st)
         return;
-    pthread_mutex_lock(&st->mtx);       /* источник читает кольцо под этим замком: после выхода старое свободно */
+    pthread_mutex_lock(&st->mtx);       /* the source reads the ring under this lock: after leaving it the old one is free */
     st->ring = r;
-    st->start_min = 0;                  /* в новом кольце номера с нуля */
+    st->start_min = 0;                  /* numbers in the new ring start from zero */
     if (r)
         st->ring_gen++;
     pthread_mutex_unlock(&st->mtx);
@@ -942,7 +942,7 @@ extern "C" void rtsp_frame(int id, uint64_t pts_us)
 
     if (!st)
         return;
-    pts_to_wall(st, pts_us);            /* всегда, чтобы привязка не плыла между клиентами */
+    pts_to_wall(st, pts_us);            /* always, so that the anchoring does not drift between clients */
     pthread_mutex_lock(&st->mtx);
     wake = st->consumer && st->clients;
     pthread_mutex_unlock(&st->mtx);
@@ -984,7 +984,7 @@ extern "C" void rtsp_stop(void)
     if (g_running) {
         g_quit = 1;
         if (write(g_wake[1], &c, 1) < 0) {
-            /* не страшно: SingleStep проснётся по таймауту 0.5 с */
+            /* not a problem: SingleStep will wake on the 0.5 s timeout */
         }
         pthread_join(g_thread, NULL);
         g_running = false;

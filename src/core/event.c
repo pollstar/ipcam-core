@@ -1,6 +1,6 @@
 /*
- * event.c — окно события записи (ROADMAP_SD 5.13, 5.15): rec_mode=1 — люди в кадре (NPU), rec_mode=2 — событие
- * зоны (zones.c). Детекция продлевает окно на event_post с; пока оно открыто, record.c пишет файл конвейера.
+ * event.c — recording event window (ROADMAP_SD 5.13, 5.15): rec_mode=1 — people in the frame (NPU), rec_mode=2 — a zone
+ * event (zones.c). A detection extends the window by event_post s; while it is open, record.c writes the pipeline's file.
  */
 #define LOG_TAG "vrec"
 #include <pthread.h>
@@ -8,14 +8,14 @@
 
 #include "core/core.h"
 
-/* Запись по событию: до какого момента (now_sec) писать. Пишет поток NPU, читают потоки кодеров. */
+/* Event recording: until what moment (now_sec) to write. Written by the NPU thread, read by the encoder threads. */
 static pthread_mutex_t g_emtx = PTHREAD_MUTEX_INITIALIZER;
-static double g_event_until[2];         /* по конвейерам */
+static double g_event_until[2];         /* per pipeline */
 static unsigned long g_event_count[2];
 
 static void event_extend(int i)
 {
-    double t = now_sec();                   /* один отсчёт: и «окно закрыто», и новый срок */
+    double t = now_sec();                   /* one reading: both "window closed" and the new deadline */
 
     if (t >= g_event_until[i])
         g_event_count[i]++;
@@ -24,10 +24,10 @@ static void event_extend(int i)
 
 void vrec_person_seen(int src)
 {
-    if (cfg.rec_mode != 1)                  /* 2 — пишется по событиям зон, 0 — запись непрерывная, событий нет */
+    if (cfg.rec_mode != 1)                  /* 2 — recording on zone events, 0 — recording is continuous, no events */
         return;
     pthread_mutex_lock(&g_emtx);
-    event_extend(src ? 1 : 0);              /* только свой сенсор: без своего NPU событий нет — по событию не пишется */
+    event_extend(src ? 1 : 0);              /* own sensor only: without its own NPU there are no events — nothing is recorded on event */
     pthread_mutex_unlock(&g_emtx);
 }
 
@@ -60,7 +60,7 @@ double event_left(int src)
     return l > 0 ? l : 0;
 }
 
-void event_json(FILE *f)                /* объект "event" для /tmp/vrec.json */
+void event_json(FILE *f)                /* "event" object for /tmp/vrec.json */
 {
     struct json j;
     double t, l0, l1;

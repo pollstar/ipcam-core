@@ -1,11 +1,11 @@
 /*
- * audio_test.c — audio.c в работе на ПК: вместо микрофона — подставной hal_ai_* в реальном темпе, с часами, которые
- * опережают CLOCK_MONOTONIC на 3.2 с (так у Fullhan). Запуск — make check-audio, ~5 с на кодек.
+ * audio_test.c — audio.c at work on a PC: instead of the microphone a fake hal_ai_* at real pace, with a clock that
+ * runs 3.2 s ahead of CLOCK_MONOTONIC (as on Fullhan). Run — make check-audio, ~5 s per codec.
  *
- *   audio_test aac|g711a <файл пакетов>
+ *   audio_test aac|g711a <packet file>
  *
- * Вход: тишина и короткий тон 1 кГц в начале каждой секунды; одно окно глушения накрывает третий тон. Печатает
- * JSON: по нему и по декодированному файлу tests/audio_check.py сверяет метки, глушение и запись.
+ * Input: silence and a short 1 kHz tone at the start of every second; one mute window covers the third tone. Prints
+ * JSON: with it and the decoded file tests/audio_check.py verifies timestamps, muting and recording.
  */
 #include <math.h>
 #include <pthread.h>
@@ -16,7 +16,7 @@
 #include "core/ipcam.h"
 #include "hal/hal_audio.h"
 
-#define CLK 3200000LL                   /* мкс */
+#define CLK 3200000LL                   /* µs */
 #define SEC 5
 
 static int rate, on, gain = -1;
@@ -42,7 +42,7 @@ int hal_ai_get(const void **data, unsigned *len, uint64_t *pts, int timeout_ms)
     int i;
 
     if (t < end)
-        usleep(end - t + rand() % 4000);        /* кадр приходит после своего последнего отсчёта и чуть дрожит */
+        usleep(end - t + rand() % 4000);        /* a frame arrives after its last sample and jitters a little */
     for (i = 0; i < 320; i++) {
         unsigned long long k = (at + i) % rate;
 
@@ -86,7 +86,7 @@ int main(int argc, char **argv)
     snprintf(a.dump, sizeof(a.dump), "%s", argv[2]);
     if (audio_start(&a))
         return 1;
-    audio_mute(base + 2900000, base + 3200000);     /* по CLOCK_MONOTONIC, как light.c */
+    audio_mute(base + 2900000, base + 3200000);     /* by CLOCK_MONOTONIC, like light.c */
     for (i = 0; i < SEC * 10; i++) {
         FILE *f;
 

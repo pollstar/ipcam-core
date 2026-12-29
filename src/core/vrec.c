@@ -1,24 +1,24 @@
 /*
- * vrec — приложение камеры: сенсор → ISP → кодер H.264 → файлы на карте, RTSP, WebRTC. Железо — через HAL
- * (include/hal), набор функций — FEAT_* платы.
+ * vrec — camera application: sensor → ISP → H.264 encoder → files on the SD card, RTSP, WebRTC. Hardware — through the HAL
+ * (include/hal), feature set — the board's FEAT_*.
  *
- *   vrec [-c файл] [-T] [ключи настроек]      ключи и допустимые значения — vrec -h (conf.c)
- *   vrec -Z <файл>                            проверить файл зон (HTTP API перед сохранением)
+ *   vrec [-c file] [-T] [setting keys]        keys and allowed values — vrec -h (conf.c)
+ *   vrec -Z <file>                            check a zones file (HTTP API before saving)
  *
- * Настройки: умолчания платы (board_defaults) → vrec.conf (VREC_CONF, строки key=value; файла может не быть)
- * → ключи командной строки. -c файл — другой файл, -c "" — без файла. -T — проверить настройки, напечатать
- * итоговые в JSON (stdout) и выйти, железа не трогая: так HTTP API проверяет новый vrec.conf до перезапуска.
+ * Settings: board defaults (board_defaults) → vrec.conf (VREC_CONF, key=value lines; the file may be absent)
+ * → command line keys. -c file — another file, -c "" — no file. -T — check the settings, print
+ * the resulting ones as JSON (stdout) and exit without touching the hardware: that is how the HTTP API checks a new vrec.conf before a restart.
  *
- * Файлы — <путь из /tmp/rec.ready>/video/ГГГГММДД/ГГГГММДД_ччммсс.ts; пока /tmp/rec.ready нет (раздел записей
- * ещё проверяется и монтируется), ждём его и железо не трогаем. С -o — в указанный каталог сразу, без ожидания.
- * Новый файл начинается с SPS/PPS и ключевого кадра. record=0 — без записи, только сеть.
+ * Files are <path from /tmp/rec.ready>/video/YYYYMMDD/YYYYMMDD_HHMMSS.ts; while there is no /tmp/rec.ready (the recording partition
+ * is still being checked and mounted), we wait for it and do not touch the hardware. With -o — into the given directory at once, without waiting.
+ * A new file starts with SPS/PPS and a keyframe. record=0 — no recording, network only.
  *
- * Состояние — JSON в /tmp/vrec.json (status.c), раз в 10 с и при смене состояния. Вывод — stderr (run.sh →
- * /tmp/app.log), раз в 10 с строка статистики (record.c).
+ * State is JSON in /tmp/vrec.json (status.c), every 10 s and on state change. Output is stderr (run.sh →
+ * /tmp/app.log), a statistics line every 10 s (record.c).
  *
- * Останов: SIGINT, SIGTERM или -t. Коды выхода: 0 — штатно, 1 — не запустился, 2 — ошибка в настройках,
- * 3 — кадры пропали на STALL_S с: надзиратель run.sh перезапустит.
- * Команды на ходу: SIGUSR1 — зум, SIGUSR2 — подсветка, SIGHUP — фото (сами команды — в файлах /tmp/vrec.*).
+ * Stop: SIGINT, SIGTERM or -t. Exit codes: 0 — normal, 1 — did not start, 2 — error in settings,
+ * 3 — frames were lost for STALL_S s: the run.sh supervisor will restart it.
+ * On-the-fly commands: SIGUSR1 — zoom, SIGUSR2 — illumination, SIGHUP — photo (the commands themselves are in /tmp/vrec.* files).
  */
 #define LOG_TAG "vrec"
 #include <errno.h>
@@ -34,14 +34,14 @@
 #include "rtsp.h"
 #include "webrtc.h"
 
-#define GUN_MIN_AVAIL_KB (6 * 1024)     /* меньше после запуска gun — gun выключить */
-#define GUN_OFF_TRIES 5                 /* попыток взять замок фото без ожидания, раз в секунду */
+#define GUN_MIN_AVAIL_KB (6 * 1024)     /* less than this after starting gun — turn gun off */
+#define GUN_OFF_TRIES 5                 /* attempts to take the photo lock without waiting, once a second */
 
-static char rec_base[256];              /* раздел записей (wait_outdir) */
-char photo_dir[256];                    /* каталог фото (wait_outdir) */
-char thumb_dir[256];                    /* миниатюры: <раздел>/thumb/video/<день>, <раздел>/thumb/photo/<день> */
+static char rec_base[256];              /* recording partition (wait_outdir) */
+char photo_dir[256];                    /* photo directory (wait_outdir) */
+char thumb_dir[256];                    /* thumbnails: <partition>/thumb/video/<day>, <partition>/thumb/photo/<day> */
 
-/* Кадры шли и пропали на столько секунд — захват сам не оживёт: выйти с кодом 3, надзиратель перезапустит. */
+/* Frames were flowing and disappeared for this many seconds — capture will not revive by itself: exit with code 3, the supervisor restarts. */
 #define STALL_S 15
 
 volatile sig_atomic_t g_stop;
@@ -52,7 +52,7 @@ static void on_signal(int sig)
     g_stop = 1;
 }
 
-/* Команда без своей функции на плате сигнал всё равно принимает: действие по умолчанию у него — убить процесс. */
+/* A command without its function on the board still accepts the signal: its default action is to kill the process. */
 static void on_cmd(int sig)
 {
     (void)sig;
@@ -71,8 +71,8 @@ static void on_cmd(int sig)
 }
 
 /*
- * Поворот основного сенсора на ходу: API кладёт 0 или 1 в файл и ждёт config.rotate в статусе; не дождался —
- * перезапускает vrec. Маски, зоны и нейросеть берут поворот при запуске, с ними — только перезапуск.
+ * Rotation of the main sensor on the fly: the API puts 0 or 1 into a file and waits for config.rotate in the status; if it does not get it,
+ * it restarts vrec. Masks, zones and the neural network take the rotation at startup, with them — restart only.
  */
 #define ROTATE_CMD "/tmp/vrec.rotate"
 
@@ -104,8 +104,8 @@ static void rotate_tick(void)
 #endif
 }
 
-/* Каталог записей: -o или "<путь из /tmp/rec.ready>/video". Ждёт rec.ready, пока не придёт сигнал.
- * Фото — в <раздел>/photo, с -o — в <каталог>/photo. */
+/* Recordings directory: -o or "<path from /tmp/rec.ready>/video". Waits for rec.ready until a signal comes.
+ * Photos go to <partition>/photo, with -o — to <directory>/photo. */
 static int wait_outdir(void)
 {
     char base[200] = "";
@@ -145,7 +145,7 @@ static int wait_outdir(void)
     return mkdir_p(cfg.outdir);
 }
 
-/* Контроль места на разделе записей (store.c). Запас сверх порога — примерно сегмент всех пишущих конвейеров. */
+/* Space control on the recording partition (store.c). The margin above the threshold is about a segment of all writing pipelines. */
 static void start_store(void)
 {
     static struct store_cfg sc;
@@ -176,7 +176,7 @@ static void start_store(void)
     store_start(&sc);
 }
 
-/* Наложение: маски и строки — из настроек, до сборки конвейеров. */
+/* Overlay: masks and lines — from the settings, before the pipelines are built. */
 static void start_osd(void)
 {
 #if FEAT_OSD
@@ -198,11 +198,11 @@ static void start_osd(void)
     osd_masks_set(1, cfg.gun_mask);
 #endif
 #if FEAT_PTZ
-    {                                               /* маски main с @pan,tilt — за сценой, как зоны */
-        float r = cfg.rot180 ? -1e-5f : 1e-5f;     /* картинка повёрнута — сцена едет в другую сторону */
+    {                                               /* main masks with @pan,tilt follow the scene, like zones */
+        float r = cfg.rot180 ? -1e-5f : 1e-5f;     /* the picture is rotated — the scene moves in the other direction */
 
-        /* Скорость оси: на V851SE при ptz_period 159 — 88 шагов/с против ~73 по замеру, с запасом. Период —
-         * в единицах платформы, поэтому на другой плате формулу проверить вместе с включением OSD. */
+        /* Axis speed: on V851SE with ptz_period 159 — 88 steps/s versus ~73 measured, with a margin. The period is
+         * in platform units, so on another board check the formula when enabling OSD. */
         osd_mask_ptz(cfg.ptz ? cfg.ptz_pan_shift * r : 0, cfg.ptz ? cfg.ptz_tilt_shift * r : 0,
                      14000.0f / cfg.ptz_period);
     }
@@ -252,7 +252,7 @@ static void start_speaker(void)
 #endif
 }
 
-/* Захват звука. Возвращает AUDIO_*, который пошёл; AUDIO_OFF — звука нет. */
+/* Audio capture. Returns the AUDIO_* that started; AUDIO_OFF — no audio. */
 static int start_audio(void)
 {
 #if FEAT_AUDIO
@@ -266,7 +266,7 @@ static int start_audio(void)
     a.ans = cfg.ans;
     a.ans_mode = cfg.ans_mode;
     if (a.codec == AUDIO_OFF) {
-        audio_start(&a);                            /* выключить вход микрофона */
+        audio_start(&a);                            /* turn the microphone input off */
         return AUDIO_OFF;
     }
     if (audio_start(&a) == 0)
@@ -276,7 +276,7 @@ static int start_audio(void)
     return AUDIO_OFF;
 }
 
-/* Детекция: основной и gun — каждый сам по себе (npu, npu_gun), свой порог и фото. */
+/* Detection: main and gun each on their own (npu, npu_gun), own threshold and photo. */
 static void start_npu(void)
 {
 #if FEAT_NPU
@@ -299,7 +299,7 @@ static void start_npu(void)
 #endif
 }
 
-/* RTSP и WebRTC для конвейеров, у которых есть заголовок потока. До записи кадров в кольца. */
+/* RTSP and WebRTC for the pipelines that have a stream header. Before frames are written into the rings. */
 static void start_net(int audio)
 {
     int i;
@@ -316,7 +316,7 @@ static void start_net(int audio)
             for (i = 0; i < npipes; i++)
                 pipes[i].rtsp = -1;
     }
-    /* Потоки "main" и "gun" — как src= в POST /cgi-bin/api/webrtc. */
+    /* Streams "main" and "gun" — as src= in POST /cgi-bin/api/webrtc. */
     if (cfg.webrtc_port && webrtc_start(cfg.webrtc_port) == 0) {
         webrtc_audio(audio != AUDIO_OFF);
         for (i = 0; i < npipes; i++)
@@ -329,15 +329,15 @@ static void start_net(int audio)
 }
 
 #if FEAT_GUN
-/* Хватает ли памяти на оба конвейера. Зовётся через 5 с после старта: буферы кодера выделяются при пуске кадров,
- * раньше MemAvailable не показателен. Возвращает, когда проверить снова, 0 — больше не надо. */
+/* Whether there is enough memory for both pipelines. Called 5 s after start: the encoder buffers are allocated when frames start,
+ * MemAvailable means nothing before that. Returns when to check again, 0 — no need to any more. */
 static double gun_mem_check(void)
 {
     static long avail = -1;
-    static int tries;                               /* отключение gun ждёт замок фото: попытка N */
+    static int tries;                               /* gun shutdown is waiting for the photo lock: attempt N */
     struct pipe *g = &pipes[1];
 
-    if (!tries) {                                   /* первая попытка: замерить; повторы — без нового замера */
+    if (!tries) {                                   /* first attempt: measure; retries without a new measurement */
         ion_pool_drop();
         avail = mem_available_kb();
         if (avail < 0 || avail >= GUN_MIN_AVAIL_KB) {
@@ -346,9 +346,9 @@ static double gun_mem_check(void)
         }
         tries = 1;
     }
-    /* Снимок держит замок: сначала не ждать его в главном цикле, а повторить через секунду; после GUN_OFF_TRIES —
-     * ждать (снимок конечен). Кодер завис — gun не трогать: его захват не остановится, а vrec и так
-     * перезапускается. */
+    /* A snapshot holds the lock: at first do not wait for it in the main loop but retry in a second; after GUN_OFF_TRIES
+     * wait (a snapshot is finite). Encoder hung — leave gun alone: its capture will not stop, and vrec gets
+     * restarted anyway. */
     if (photo_stuck())
         return 0;
     if (tries < GUN_OFF_TRIES) {
@@ -371,10 +371,10 @@ static double gun_mem_check(void)
     g->stop = 1;
     pthread_join(g->th, NULL);
     g->thread_on = 0;
-    npu_drop(1);                                    /* вход NPU — на сенсоре gun: освободить до его захвата */
-    pipe_stop(g);                                   /* под замком фото: снимок с gun мог идти прямо сейчас */
+    npu_drop(1);                                    /* the NPU input is on the gun sensor: release it before its capture */
+    pipe_stop(g);                                   /* under the photo lock: a snapshot from gun could be running right now */
     photo_unlock();
-    g->rtsp = -1;                                   /* поток RTSP остаётся, клиенты получат пустой */
+    g->rtsp = -1;                                   /* the RTSP stream stays, clients get an empty one */
     g->webrtc = -1;
     status_write(NULL);
     msg("gun: stopped, %ld KiB RAM available now", mem_available_kb());
@@ -382,7 +382,7 @@ static double gun_mem_check(void)
 }
 #endif
 
-/* 1 — конвейер перестал отдавать кадры или завис кодер фото: выйти и дать надзирателю перезапустить. */
+/* 1 — the pipeline stopped delivering frames or the photo encoder hung: exit and let the supervisor restart. */
 static int stalled(void)
 {
     double t = now_sec();
@@ -411,11 +411,11 @@ int main(int argc, char **argv)
     double mem_check;
 #endif
 
-    setvbuf(stdout, NULL, _IOLBF, 0);               /* HAL и SDK пишут в stdout: не терять при падении */
+    setvbuf(stdout, NULL, _IOLBF, 0);               /* HAL and SDK write to stdout: do not lose it on a crash */
     if (argc == 3 && !strcmp(argv[1], "-Z"))
         return zones_check(argv[2]);
     status_init();
-    /* -c ищем до getopt: файл — основа, ключи командной строки поверх. */
+    /* look for -c before getopt: the file is the base, command line options go on top. */
     for (i = 1; i < argc && strcmp(argv[i], "--"); i++) {
         if (!strcmp(argv[i], "-c") && i + 1 < argc) {
             conf = argv[++i];
@@ -454,10 +454,10 @@ int main(int argc, char **argv)
         pipe_init(&pipes[i], i);
 
     status_write("starting");
-    start_ptz();                                    /* хоминг идёт параллельно с запуском видео */
+    start_ptz();                                    /* homing runs in parallel with video startup */
     start_speaker();
-    light_start();                                  /* профиль ISP — при запуске конвейеров (hal_isp_load_cfg) */
-    atexit(light_stop);                             /* белый без vrec не гаснет: гасить и при раннем выходе */
+    light_start();                                  /* ISP profile — when the pipelines start (hal_isp_load_cfg) */
+    atexit(light_stop);                             /* the white light does not go out without vrec: turn it off on an early exit too */
     if (cfg.rec) {
         if (wait_outdir()) {
             if (!g_stop)
@@ -466,7 +466,7 @@ int main(int argc, char **argv)
             return 1;
         }
         msg("output dir %s, photos %s", cfg.outdir, photo_dir);
-        if (mkdir_p(photo_dir))                     /* видео писать можно: не выходим */
+        if (mkdir_p(photo_dir))                     /* video can still be written: do not exit */
             msg("cannot create %s: %s, photos will fail", photo_dir, strerror(errno));
         start_store();
         status_write("starting");
@@ -481,9 +481,9 @@ int main(int argc, char **argv)
         return 1;
     }
     start_osd();
-    start_zones();                                  /* до конвейеров: кадры сразу идут в зоны */
+    start_zones();                                  /* before the pipelines: frames go into the zones right away */
 
-    /* Основной конвейер обязателен; gun — по возможности: не запустился — освобождаем его и работаем без него. */
+    /* The main pipeline is mandatory; gun is best-effort: if it fails to start, release it and work without it. */
     for (i = 0; i < npipes; i++) {
         struct pipe *p = &pipes[i];
 
@@ -498,7 +498,7 @@ int main(int argc, char **argv)
         p->state = "error";
     }
 
-    start_net(start_audio());                       /* звук раньше: его подсессия добавляется вместе с видео */
+    start_net(start_audio());                       /* audio first: its subsession is added together with video */
     for (i = 0; i < npipes; i++) {
         struct pipe *p = &pipes[i];
 
@@ -523,12 +523,12 @@ int main(int argc, char **argv)
         }
         p->thread_on = 1;
     }
-    if (photo_start())                              /* и без record=1: снимки по HTTP на карту не пишутся */
+    if (photo_start())                              /* and without record=1: HTTP snapshots are not written to the SD card */
         msg("photo: pthread_create failed, no photos");
     start_npu();
 
-    unlink(ROTATE_CMD);                             /* команда прежнему процессу: поворот уже взят из vrec.conf */
-    /* Главный поток: статус раз в 10 с, пока работает хоть один конвейер. */
+    unlink(ROTATE_CMD);                             /* command to the previous process: the rotation is already taken from vrec.conf */
+    /* Main thread: status every 10 s while at least one pipeline is working. */
     last_status = now_sec();
 #if FEAT_GUN
     mem_check = npipes > 1 && pipes[1].thread_on ? last_status + 5 : 0;
@@ -564,8 +564,8 @@ int main(int argc, char **argv)
 out:
     g_stop = 1;
     light_stop();
-    audio_stop();                                   /* до rtsp_stop: поток звука пишет в очереди RTSP */
-    npu_stop();                                     /* его вход — на сенсоре основного: до pipe_stop */
+    audio_stop();                                   /* before rtsp_stop: the audio thread writes into the RTSP queues */
+    npu_stop();                                     /* its input is on the main sensor: before pipe_stop */
     photo_stop();
     for (i = 0; i < npipes; i++) {
         if (pipes[i].thread_on)
@@ -580,7 +580,7 @@ out:
     for (i = npipes - 1; i >= 0; i--)
         pipe_stop(&pipes[i]);
     hal_video_deinit();
-    if (!photo_exit_claim())                        /* выходит сторож зависшего фото (photo.c): не мешать ему */
+    if (!photo_exit_claim())                        /* the guard of a hung photo (photo.c) is exiting: do not interfere */
         for (;;)
             pause();
     status_write(rc ? "error" : "stopped");

@@ -1,178 +1,180 @@
-# runtime — запуск приложения на камере
+**English** | [Русский](runtime.ru.md)
 
-Общая часть окружения: что поднимается на камере вокруг приложения и в каком порядке.
-Как и код, делится по правилу «общее спрашивает *есть ли функция*, а не *какая это платформа*».
+# runtime — running the application on the camera
 
-Выделено из `openipc_v851se` (Allwinner V851SE) при переносе на `openipc_st426_8m`
-(Fullhan FH8852V201). На V851SE всё это работает; на второй плате проверяется по мере готовности
-её видеотракта, поэтому вынесено не всё сразу — см. «Очередь выноса».
+The common part of the environment: what is brought up on the camera around the application, and in what order.
+Like the code, it is divided by the rule "common code asks *is there such a feature*, not *which platform is this*".
 
-## Раскладка на камере
+Split out of `openipc_v851se` (Allwinner V851SE) while porting to `openipc_st426_8m`
+(Fullhan FH8852V201). On the V851SE all of this works; on the second board it is verified as its
+video pipeline gets ready, so not everything was moved out at once — see "Order of moving things out".
+
+## Layout on the camera
 
 ```
-<CUSTOM>/                 корень своего хозяйства на носителе (SD или раздел)
-  start.sh                порядок запуска (этот репозиторий)
-  start.local.sh          платформенные шаги: модули, разделы, диагностика (проект платы)
-  etc/net.conf            настройки: сеть, время, порты, Wi-Fi, ONVIF, MQTT
-  etc/log.conf            настройки копии логов на карту
+<CUSTOM>/                 root of our own files on the storage (SD or partition)
+  start.sh                startup order (this repository)
+  start.local.sh          platform steps: modules, partitions, diagnostics (board project)
+  etc/net.conf            settings: network, time, ports, Wi-Fi, ONVIF, MQTT
+  etc/log.conf            settings for copying logs to the card
   etc/passwd.add etc/shadow.add etc/group.add etc/authorized_keys
-  etc/httpd.conf          доступ к HTTP (формат busybox httpd); нет — Basic auth admin
-  etc/telnet              файл-флаг: поднять telnetd (отладка, пароль открытым текстом)
-  etc/cmd.sh              разовые команды от root, выполняются один раз
-  bin/                    статические утилиты: busybox, dropbear, jsonfilter, mdnsd, ...
-  svc/*.sh                службы: eth, wifi, timesync, mdns, https, onvif, mqtt, logsd
-  app/run.sh app/app.conf запуск приложения (этот репозиторий / настройки платы)
-  app/www/ app/api.d/     страница и HTTP API (этот репозиторий)
-  lib/json.sh             запись и разбор JSON в скриптах (этот репозиторий)
+  etc/httpd.conf          HTTP access (busybox httpd format); if absent, Basic auth admin
+  etc/telnet              flag file: start telnetd (debugging, password in clear text)
+  etc/cmd.sh              one-off commands as root, executed once
+  bin/                    static utilities: busybox, dropbear, jsonfilter, mdnsd, ...
+  svc/*.sh                services: eth, wifi, timesync, mdns, https, onvif, mqtt, logsd
+  app/run.sh app/app.conf application startup (this repository / board settings)
+  app/www/ app/api.d/     page and HTTP API (this repository)
+  lib/json.sh             writing and parsing JSON in scripts (this repository)
 ```
 
-`CUSTOM` определяется по пути `start.sh`, переопределяется переменной окружения.
+`CUSTOM` is determined from the path of `start.sh` and can be overridden by an environment variable.
 
-## Порядок запуска
+## Startup order
 
-Точка входа — платформенная: у каждой камеры свой способ зацепиться за стоковую загрузку, и
-общего кода там нет (см. «Точка входа»). Её единственная задача — смонтировать носитель и
-запустить `start.sh` в фоне, перенаправив вывод в файл.
+The entry point is platform-specific: each camera has its own way of hooking into the stock boot, and there is
+no common code there (see "Entry point"). Its only job is to mount the storage and
+run `start.sh` in the background, redirecting the output to a file.
 
 ```
-<точка входа платы>
+<board entry point>
   └─ sh <CUSTOM>/start.sh > /tmp/custom.log 2>&1 &
-       ├─ busybox --install -s /tmp/bin        свой busybox поверх стокового (PATH)
-       ├─ local_early                          платформенное: модули, debugfs, разделы
-       ├─ etc/net.conf                         настройки, export TZ, hostname
-       ├─ syslogd + klogd                      логи в RAM (/var/log/messages)
-       ├─ пользователи                         /tmp/etc/{passwd,shadow,group} → bind на /etc
-       ├─ svc/eth.sh, svc/wifi.sh              сеть
-       ├─ svc/timesync.sh                      часы
-       ├─ httpd                                страница и API (cgi-bin/api)
-       ├─ dropbear :22                         SSH; telnetd — только по файлу-флагу
+       ├─ busybox --install -s /tmp/bin        our busybox on top of the stock one (PATH)
+       ├─ local_early                          platform: modules, debugfs, partitions
+       ├─ etc/net.conf                         settings, export TZ, hostname
+       ├─ syslogd + klogd                      logs in RAM (/var/log/messages)
+       ├─ users                                /tmp/etc/{passwd,shadow,group} → bind onto /etc
+       ├─ svc/eth.sh, svc/wifi.sh              network
+       ├─ svc/timesync.sh                      clock
+       ├─ httpd                                page and API (cgi-bin/api)
+       ├─ dropbear :22                         SSH; telnetd only by flag file
        ├─ svc/https.sh, mdns.sh, onvif.sh, mqtt.sh
-       ├─ local_late                           платформенное: раздел записей, диагностика
-       ├─ svc/logsd.sh                         копия логов на карту
-       ├─ app/run.sh start                     приложение
-       └─ etc/cmd.sh                           разовые команды
+       ├─ local_late                           platform: recordings partition, diagnostics
+       ├─ svc/logsd.sh                         copy of logs to the card
+       ├─ app/run.sh start                     application
+       └─ etc/cmd.sh                           one-off commands
 ```
 
-Почему такой порядок, а не иной:
+Why this order and not another:
 
-- **busybox первым.** Стоковый busybox обычно собран урезанным, и без своего половина шагов
-  просто не выполнится. Нет рабочего `bin/busybox` — пропускаются все шаги, которым он нужен,
-  но `start.sh` доходит до конца.
-- **Пользователи до httpd.** Basic auth по умолчанию берёт пароль из `/etc/passwd` (`/:admin:*`),
-  поэтому `/etc` должен быть уже подменён.
-- **mDNS и ONVIF после dropbear и httpd.** Они объявляют в сети только те службы, которые
-  действительно запущены.
-- **logsd до приложения.** Строки загрузки копятся в RAM и уходят на карту, когда её раздел
-  смонтирован; запусти позже — потеряются.
-- **Приложение последним.** К этому моменту есть сеть, время, карта и логи.
+- **busybox first.** The stock busybox is usually a stripped-down build, and without our own, half of the steps
+  simply would not run. If there is no working `bin/busybox`, all steps that need it are skipped,
+  but `start.sh` still runs to the end.
+- **Users before httpd.** Basic auth by default takes the password from `/etc/passwd` (`/:admin:*`),
+  so `/etc` must already be replaced.
+- **mDNS and ONVIF after dropbear and httpd.** They announce on the network only the services that
+  are actually running.
+- **logsd before the application.** Boot lines accumulate in RAM and go to the card once its partition
+  is mounted; start it later and they are lost.
+- **The application last.** By this point there is network, time, the card and logs.
 
-## Как служба выключается
+## How a service is turned off
 
-Служба поднимается, только если её скрипт лежит на носителе. Нет `svc/onvif.sh` — ONVIF не
-стартует, и в `start.sh` ничего править не надо. Это та же дисциплина, что у обработчиков
-HTTP API (`www/README.md`): обработчик группы, которой на плате нет, просто не копируется.
+A service is brought up only if its script is on the storage. No `svc/onvif.sh` — ONVIF does not
+start, and nothing needs editing in `start.sh`. It is the same discipline as with the HTTP API
+handlers (`www/README.md`): the handler of a group the board does not have is simply not copied.
 
-Второй уровень — ключи в `etc/net.conf` (`ONVIF=0`, `MQTT=0`, `MDNS=0`, `HTTPS_PORT=`): служба
-на носителе есть, но выключена и включается с web-страницы без перезаливки.
+The second level is the keys in `etc/net.conf` (`ONVIF=0`, `MQTT=0`, `MDNS=0`, `HTTPS_PORT=`): the service
+is on the storage but turned off, and can be turned on from the web page without re-uploading.
 
-## Платформенное: start.local.sh
+## Platform-specific: start.local.sh
 
-`start.sh` зовёт `local_early` (до сети) и `local_late` (перед приложением), если проект платы
-определил их в `start.local.sh`. Туда идёт всё, чего нет у другой камеры: загрузка и выгрузка
-модулей ядра, монтирование разделов носителя, `fsck`, диагностический дамп, обходы вендорских
-особенностей.
+`start.sh` calls `local_early` (before the network) and `local_late` (before the application) if the board project
+has defined them in `start.local.sh`. Everything another camera does not have goes there: loading and unloading
+kernel modules, mounting storage partitions, `fsck`, a diagnostic dump, workarounds for vendor
+quirks.
 
 ```sh
-# <CUSTOM>/start.local.sh — пример
+# <CUSTOM>/start.local.sh — example
 local_early() {
     grep -q " /sys/kernel/debug " /proc/mounts || mount -t debugfs none /sys/kernel/debug
-    insmod /lib/modules/$(uname -r)/bgm.ko        # детекция движения, сток его не грузит
+    insmod /lib/modules/$(uname -r)/bgm.ko        # motion detection, stock does not load it
     return 0
 }
 local_late() {
-    # раздел записей: fsck долгий, поэтому в фоне; приложение ждёт /tmp/rec.ready
+    # recordings partition: fsck is slow, so in the background; the application waits for /tmp/rec.ready
     rec_mount > /dev/null 2>&1 &
     return 0
 }
 ```
 
-Хук, которому важен свой код возврата, должен закончиться явным `return` — иначе код достанется
-от последней команды, а `log` почти всегда успешен.
+A hook whose return code matters must end with an explicit `return` — otherwise the code comes
+from the last command, and `log` almost always succeeds.
 
-## Точка входа — не выносится
+## Entry point — not moved out
 
-У каждой камеры свой способ попасть в стоковую загрузку, и общего кода здесь нет:
+Each camera has its own way of getting into the stock boot, and there is no common code here:
 
 | | V851SE | ST426-8M |
 |---|---|---|
-| Зацепка | `/config/debug.sh`, стоковый `run.sh` делает `source` | врезка в `run.sh` пересобранного appfs |
-| Где лежит | раздел `config` (jffs2), правится без перепрошивки | `config/init` в jffs2, хук — в squashfs |
-| Код приходит с | SD | SD |
-| Откат | вынуть карту, либо файл `custom/disable` | убрать `config/init` |
+| Hook | `/config/debug.sh`, the stock `run.sh` does `source` | spliced into `run.sh` of the rebuilt appfs |
+| Where it lives | `config` partition (jffs2), edited without reflashing | `config/init` in jffs2, the hook is in squashfs |
+| Code comes from | SD | SD |
+| Rollback | pull out the card, or the file `custom/disable` | remove `config/init` |
 
-Общее здесь только намерение: **минимальная зацепка во флеше, вся логика на съёмном носителе**,
-и обязательный путь отката, не требующий паяльника. Это стоит соблюдать на каждой плате, но
-кодом не выражается.
+Only the intent is common here: **a minimal hook in flash, all the logic on removable storage**,
+and a mandatory rollback path that does not require a soldering iron. This is worth observing on every board, but
+it cannot be expressed in code.
 
-## Инструменты
+## Tools
 
-Сборка статических утилит — `tools/`. Тулчейн каждая плата поднимает по-своему (Docker, SDK
-вендора), поэтому скрипты сборки своего контейнера не держат: обёртка проекта платы задаёт
-`CROSS`, `DL`, `DEST`, `OPT` и вызывает скрипт.
+Building static utilities is in `tools/`. Each board sets up its toolchain its own way (Docker, vendor
+SDK), so the build scripts keep no container of their own: the board project's wrapper sets
+`CROSS`, `DL`, `DEST`, `OPT` and calls the script.
 
-| Утилита | Зачем | Скрипт |
+| Utility | What for | Script |
 |---|---|---|
-| `jsonfilter` | разбор JSON в скриптах; **без него `cgi-bin/api` отвечает 500** | `tools/build_jsonfilter.sh` |
-| `busybox`, `dropbear` | полный набор applet'ов, SSH | не вынесен (см. очередь) |
-| `lighttpd`, `mbedtls` | HTTPS | не вынесен |
-| `onvif_simple_server` | ONVIF | не вынесен |
-| `mosquitto_pub/sub` | MQTT | не вынесен |
+| `jsonfilter` | parsing JSON in scripts; **without it `cgi-bin/api` answers 500** | `tools/build_jsonfilter.sh` |
+| `busybox`, `dropbear` | full set of applets, SSH | not moved out (see the order) |
+| `lighttpd`, `mbedtls` | HTTPS | not moved out |
+| `onvif_simple_server` | ONVIF | not moved out |
+| `mosquitto_pub/sub` | MQTT | not moved out |
 
-`jsonfilter` собирается с правками из `tools/jsonfilter-patches/`: компактный вывод, метка
-сборки `compact-2`, опция `-j`. Скрипты камеры зависят от первой и третьей; `tools/deploy.sh`
-ищет в бинарнике метку и отказывается заливать сборку без патчей.
+`jsonfilter` is built with the patches from `tools/jsonfilter-patches/`: compact output, the build
+marker `compact-2`, the `-j` option. The camera scripts depend on the first and third; `tools/deploy.sh`
+looks for the marker in the binary and refuses to upload an unpatched build.
 
-## Заливка
+## Upload
 
-`tools/deploy.sh [-r] <хост> [файл ...]` — по SSH, без вытаскивания карты. Настройки через
-окружение (`SD_SRC`, `SD_DEST`, `SD_USER`, `SD_MOUNT`, `SD_KEEP`), удобно задать в обёртке проекта платы.
+`tools/deploy.sh [-r] <host> [file ...]` — over SSH, without pulling the card out. Settings come from the
+environment (`SD_SRC`, `SD_DEST`, `SD_USER`, `SD_MOUNT`, `SD_KEEP`), convenient to set in the board project's wrapper.
 
-Решения, которые в нём важны и дорого выяснялись:
+The decisions in it that matter and were expensive to discover:
 
-- файлы идут **tar-потоком в один вызов ssh**, в `<SD_DEST>/.deploy`, и оттуда переименовываются
-  на место: так заменяются и бинарники, запущенные прямо с карты (`busybox`, `dropbear`) — запись
-  поверх работающего файла дала бы `Text file busy`;
-- **не через `/tmp`**: это tmpfs в RAM, полная заливка при работающем приложении доводила до OOM;
-- **зависимости добавляются сами**: со скриптом всегда идёт `lib/json.sh`, с теми, кто разбирает
-  JSON, — ещё и `bin/jsonfilter`, а `cgi-bin/api` только вместе со своими `api.d/*`;
-- **проверка метки `compact-2`** в `jsonfilter`: иначе API на карте молча не работает;
-- **файлы из `SD_KEEP` на камере не затираются** (`etc/net.conf`, `etc/authorized_keys`: MAC и ключ у
-  каждой камеры свои); нет на камере — кладутся, названные в команде явно — заменяются;
-- `-r` читает `~/.profile` перед рестартом — иначе приложение запустится в UTC и имена файлов
-  записей уедут на часовой пояс.
+- files go **as a tar stream in a single ssh call**, into `<SD_DEST>/.deploy`, and are renamed from there
+  into place: this way even binaries running straight from the card (`busybox`, `dropbear`) get replaced — writing
+  over a running file would give `Text file busy`;
+- **not via `/tmp`**: it is a tmpfs in RAM, and a full upload with the application running drove it to OOM;
+- **dependencies are added automatically**: `lib/json.sh` always goes along with a script, `bin/jsonfilter`
+  too with those that parse JSON, and `cgi-bin/api` only together with its `api.d/*`;
+- **a check for the `compact-2` marker** in `jsonfilter`: otherwise the API on the card silently does not work;
+- **files from `SD_KEEP` on the camera are not overwritten** (`etc/net.conf`, `etc/authorized_keys`: each camera has
+  its own MAC and key); if missing on the camera they are installed, if named explicitly in the command they are replaced;
+- `-r` reads `~/.profile` before the restart — otherwise the application starts in UTC and the recording file
+  names are off by the time zone.
 
-## Очередь выноса
+## Order of moving things out
 
-Вынесено сюда (проверено на V851SE, платформенного кода не содержит):
+Moved here (verified on the V851SE, contains no platform code):
 
-- `runtime/app/run.sh` — надзиратель, политика перезапуска, `oom_score_adj`, `RMMOD`; `/tmp/app.want` лежит, пока
-  приложение должно работать (для сторожа платы);
-- `runtime/start.sh` — каркас порядка запуска;
-- `runtime/etc/*.sample` — образцы настроек;
-- `tools/deploy.sh`, `tools/build_jsonfilter.sh` + патчи.
+- `runtime/app/run.sh` — supervisor, restart policy, `oom_score_adj`, `RMMOD`; `/tmp/app.want` exists while the
+  application is supposed to be running (for the board's watchdog);
+- `runtime/start.sh` — the skeleton of the startup order;
+- `runtime/etc/*.sample` — settings templates;
+- `tools/deploy.sh`, `tools/build_jsonfilter.sh` + patches.
 
-`tools/build_live555.sh` + патчи взяты из проекта V851SE, но собраны и проверены пока только на ST426.
+`tools/build_live555.sh` + patches were taken from the V851SE project, but so far built and verified only on the ST426.
 
-Ждёт второй рабочей платформы — пока живёт в проекте платы:
+Waiting for a second working platform — for now lives in the board project:
 
-| Что | Почему ждёт |
+| What | Why it waits |
 |---|---|
-| `svc/timesync.sh`, `svc/mdns.sh`, `svc/logsd.sh`, `svc/https.sh` | платформенного почти нет (имя модели, имя RTC, пути) — выносить после того, как заработают на второй плате; закрывается подстановкой `BOARD_NAME` |
-| `svc/onvif.sh`, `svc/mqtt.sh` | то же плюс завязка на состав потоков и пресеты |
-| `svc/eth.sh` | выглядит переносимым, но у второй платы другой MAC-драйвер |
-| `svc/wifi.sh` | жёстко завязан на конкретный модуль радио (`insmod`/`rmmod`, питание по GPIO). Нужна прослойка «радио вкл/выкл» по образцу HAL |
-| `tools/build_static.sh` и прочие сборки | зависят от того, как плата поднимает тулчейн, и от решения по float ABI |
-| Готовые бинарники `bin/*` | у плат разные libc и ABI; выносятся **скрипты сборки**, не артефакты |
+| `svc/timesync.sh`, `svc/mdns.sh`, `svc/logsd.sh`, `svc/https.sh` | there is almost nothing platform-specific (model name, RTC name, paths) — move out once they work on the second board; solved by substituting `BOARD_NAME` |
+| `svc/onvif.sh`, `svc/mqtt.sh` | the same, plus a dependency on the set of streams and presets |
+| `svc/eth.sh` | looks portable, but the second board has a different MAC driver |
+| `svc/wifi.sh` | hard-wired to a particular radio module (`insmod`/`rmmod`, power via GPIO). Needs a "radio on/off" layer modelled on the HAL |
+| `tools/build_static.sh` and other builds | depend on how a board sets up its toolchain, and on the float ABI decision |
+| Ready-made `bin/*` binaries | the boards have different libc and ABI; the **build scripts** are moved out, not the artifacts |
 
-Правило то же, что для кода: не выносить в общее то, у чего один пользователь. Копия честнее,
-чем общий код с единственным потребителем и зашитыми в него допущениями одной платы.
+The rule is the same as for code: do not move into the common part what has a single user. A copy is more honest
+than common code with a single consumer and one board's assumptions baked into it.

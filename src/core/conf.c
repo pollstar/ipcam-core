@@ -1,9 +1,9 @@
 /*
- * conf.c — настройки vrec (ROADMAP_SD 5.5): vrec.conf, ключи командной строки, проверки, объект "config"
- * для /tmp/vrec.json.
+ * conf.c — vrec settings (ROADMAP_SD 5.5): vrec.conf, command line keys, checks, the "config" object
+ * for /tmp/vrec.json.
  *
- * Здесь только механика. Сами значения по умолчанию и таблица размеров кадра — свойство камеры, их даёт
- * проект платы: board_defaults, board_frame_sizes (include/core/defaults.h).
+ * Only the mechanics are here. The default values themselves and the frame size table are a property of the camera, given by
+ * the board project: board_defaults, board_frame_sizes (include/core/defaults.h).
  */
 #define LOG_TAG "vrec"
 #include <errno.h>
@@ -18,18 +18,18 @@
 #include "webrtc.h"
 #include "coco.h"
 
-struct vrec_cfg cfg;                    /* заполняется board_defaults из load_conf / parse_args */
+struct vrec_cfg cfg;                    /* filled by board_defaults from load_conf / parse_args */
 
-/* Таблица платы: берётся один раз, при первом обращении (board_sizes). */
+/* Board table: taken once, at the first access (board_sizes). */
 static const struct frame_size *sizes;
 static int nsizes;
 static const int *fps_steps;
 static int nfps, fps_ref;
 
 /*
- * Умолчания платы. Применяются один раз и до всего остального: и load_conf, и parse_args зовут эту функцию
- * первой строкой, потому что порядок вызовов задаёт main каждой платы (vrec.c), а не общий код, и полагаться
- * на него нельзя. Повторный вызов ничего не делает — иначе ключи командной строки затёрлись бы умолчаниями.
+ * Board defaults. Applied once and before everything else: both load_conf and parse_args call this function
+ * as their first line, because the call order is set by each board's main (vrec.c), not by the common code, and cannot
+ * be relied on. A second call does nothing — otherwise command line keys would be overwritten by the defaults.
  */
 static void defaults_once(void)
 {
@@ -39,7 +39,7 @@ static void defaults_once(void)
         return;
     done = 1;
     board_defaults(&cfg);
-    if (!cfg.status[0]) {               /* до разбора ключей: после него пусто бывает и по просьбе, -S "" */
+    if (!cfg.status[0]) {               /* before parsing the keys: after it, empty may also be by request, -S "" */
         fprintf(stderr, "vrec: board_defaults() left status empty\n");
         exit(1);
     }
@@ -53,14 +53,14 @@ static void board_sizes(void)
     if (!sizes || nsizes <= 0 || !fps_steps || nfps <= 0 || fps_ref <= 0) {
         fprintf(stderr, "vrec: board_frame_sizes() returned nothing usable "
                 "(sizes=%d, fps steps=%d, reference fps=%d)\n", nsizes, nfps, fps_ref);
-        exit(1);                        /* ошибка сборки платы, а не настройки: дальше идти некуда */
+        exit(1);                        /* a board build error, not a settings one: there is nowhere to go from here */
     }
 }
 
 
-/* Размеры кадра, допустимые частоты и опорная частота битрейта — у платы (board_frame_sizes).
- * Почему набор именно такой, знает плата: у неё свои пределы памяти и свои требования к
- * кратности сторон при масштабировании. */
+/* Frame sizes, allowed rates and the reference rate of the bitrate come from the board (board_frame_sizes).
+ * The board knows why the set is exactly this: it has its own memory limits and its own requirements for
+ * divisibility of the sides when scaling. */
 
 static int size_idx(int w, int h)
 {
@@ -78,8 +78,8 @@ static void print_sizes(FILE *f)
         fprintf(f, "%s%dx%d", i ? " " : "", sizes[i].w, sizes[i].h);
 }
 
-/* Частоты, которые годятся при нынешнем sensor_fps. i (размер) не используется: предел частоты задаёт
- * сенсор, а не размер кадра — меньшие размеры получаются масштабированием уже прочитанного кадра. */
+/* Rates that are valid at the current sensor_fps. i (size) is not used: the rate limit is set by
+ * the sensor, not the frame size — smaller sizes are obtained by scaling an already read frame. */
 static void print_fps(FILE *f, int i)
 {
     (void)i;
@@ -90,12 +90,12 @@ static void print_fps(FILE *f, int i)
 }
 
 /*
- * Авто-битрейт: по размеру кадра, а при частоте ниже опорной — меньше, но не пропорционально (кадры реже,
- * значит разница между соседними больше, и каждый весит больше). Отсчёт от fps_ref платы: при fps_ref = 15
- * выходит 15 fps — 100 %, 10 — 75 %, 5 — 50 %, 20 — 125 %, 25 — 150 %.
+ * Auto bitrate: by frame size, and lower at a rate below the reference one, but not proportionally (frames are rarer,
+ * so the difference between neighbours is larger, and each weighs more). Counted from the board's fps_ref: at fps_ref = 15
+ * that gives 15 fps — 100 %, 10 — 75 %, 5 — 50 %, 20 — 125 %, 25 — 150 %.
  *
- * Размер не из таблицы (i < 0) сюда дойти не должен — его отвергает check_size, — но если дойдёт, берём
- * битрейт самого большого известного размера: лучше избыточный поток, чем рассыпавшаяся картинка.
+ * A size not in the table (i < 0) must not get here — check_size rejects it — but if it does, we take
+ * the bitrate of the largest known size: better an excessive stream than a broken-up picture.
  */
 int auto_kbps(int w, int h, int fps)
 {
@@ -107,7 +107,7 @@ int auto_kbps(int w, int h, int fps)
 
 static int check_size(const char *what, int w, int h, const char *fwhat, int fps)
 {
-    int i = size_idx(w, h);             /* он же вызовет board_sizes: дальше nfps и fps_steps уже готовы */
+    int i = size_idx(w, h);             /* it will also call board_sizes: from here on nfps and fps_steps are ready */
     int j;
 
     if (i < 0) {
@@ -127,56 +127,56 @@ static int check_size(const char *what, int w, int h, const char *fwhat, int fps
     return 0;
 }
 
-/* Настройки: имя в vrec.conf и JSON, ключ командной строки, допустимые значения. */
+/* Settings: name in vrec.conf and JSON, command line key, allowed values. */
 enum { T_INT, T_STR };
 struct opt {
     const char *key;
     char flag, type;
     void *p;
-    int min, max;                       /* T_INT — диапазон, T_STR — размер буфера */
+    int min, max;                       /* T_INT — range, T_STR — buffer size */
 };
 static const struct opt opts[] = {
-    { "vipp",      'v', T_INT, &cfg.vipp,      0, 7 },        /* номер входного канала у платы; сколько их — знает HAL */
-    /* Пределы ширины и высоты здесь нарочно широкие: годные пары перечисляет плата (board_frame_sizes),
-     * и настоящая проверка — check_size. Здесь только отсев заведомой чуши вроде отрицательных чисел. */
+    { "vipp",      'v', T_INT, &cfg.vipp,      0, 7 },        /* number of the board's input channel; how many there are is known to the HAL */
+    /* The width and height limits here are deliberately wide: the board lists the valid pairs (board_frame_sizes),
+     * and the real check is check_size. Here only obvious nonsense like negative numbers is filtered out. */
     { "width",     'W', T_INT, &cfg.width,     128, 8192 },
     { "height",    'H', T_INT, &cfg.height,    96, 8192 },
-    { "sensor_fps", 0,  T_INT, &cfg.sensor_fps, 1, 240 },     /* частота чтения сенсора; годные значения проверяет плата */
-    { "ae_min_fps", 0,  T_INT, &cfg.ae_min_fps, 0, 240 },     /* AE не растягивает кадр ниже этой частоты; 0 — как в профиле ISP */
+    { "sensor_fps", 0,  T_INT, &cfg.sensor_fps, 1, 240 },     /* sensor readout rate; the board checks the valid values */
+    { "ae_min_fps", 0,  T_INT, &cfg.ae_min_fps, 0, 240 },     /* AE does not stretch the frame below this rate; 0 — as in the ISP profile */
 #if FEAT_GUN
-    { "gun_ae_min_fps", 0, T_INT, &cfg.gun_ae_min_fps, -1, 240 },  /* то же для gun; -1 — как ae_min_fps */
+    { "gun_ae_min_fps", 0, T_INT, &cfg.gun_ae_min_fps, -1, 240 },  /* same for gun; -1 — as ae_min_fps */
 #endif
-    { "fps",       'f', T_INT, &cfg.fps,       1, 240 },         /* годные — fps_steps платы, не выше sensor_fps (check_size) */
-    { "bitrate",   'b', T_INT, &cfg.kbps,      0, 16384 },      /* кбит/с, 0 — по размеру кадра (frame_sizes) */
-    { "gop",       'g', T_INT, &cfg.gop_sec,   1, 60 },         /* секунд между I-кадрами */
-    { "segment",   's', T_INT, &cfg.seg_sec,   0, 86400 },      /* секунд в файле, 0 — без предела по времени */
-    { "segment_mb",'m', T_INT, &cfg.seg_mb,    0, SEG_MAX_MB }, /* МиБ в файле, 0 — только предел FAT32 */
-    { "min_free_mb",'x', T_INT, &cfg.min_free_mb, 0, 1000000 },  /* порог свободного места, МиБ */
-    { "min_free_pct",'y', T_INT, &cfg.min_free_pct, 0, 90 },     /* или % раздела — берётся больший */
-    { "max_rec_mb",'q', T_INT, &cfg.max_rec_mb, 0, 10000000 },   /* предел своих записей (видео + фото), 0 — нет */
-    { "keep_days", 'k', T_INT, &cfg.keep_days, 0, 3650 },       /* удалять записи старше, 0 — без срока */
+    { "fps",       'f', T_INT, &cfg.fps,       1, 240 },         /* valid — the board's fps_steps, not above sensor_fps (check_size) */
+    { "bitrate",   'b', T_INT, &cfg.kbps,      0, 16384 },      /* kbit/s, 0 — by frame size (frame_sizes) */
+    { "gop",       'g', T_INT, &cfg.gop_sec,   1, 60 },         /* seconds between I-frames */
+    { "segment",   's', T_INT, &cfg.seg_sec,   0, 86400 },      /* seconds per file, 0 — no time limit */
+    { "segment_mb",'m', T_INT, &cfg.seg_mb,    0, SEG_MAX_MB }, /* MiB per file, 0 — only the FAT32 limit */
+    { "min_free_mb",'x', T_INT, &cfg.min_free_mb, 0, 1000000 },  /* free space threshold, MiB */
+    { "min_free_pct",'y', T_INT, &cfg.min_free_pct, 0, 90 },     /* or % of the partition — the larger is taken */
+    { "max_rec_mb",'q', T_INT, &cfg.max_rec_mb, 0, 10000000 },   /* limit of own recordings (video + photos), 0 — none */
+    { "keep_days", 'k', T_INT, &cfg.keep_days, 0, 3650 },       /* delete recordings older than this, 0 — unlimited */
     { "full_policy",'E', T_STR, cfg.full_policy, 0, sizeof(cfg.full_policy) },  /* oldest | all | stop | photo */
-    { "photo_interval",'I', T_INT, &cfg.photo_interval, 0, 86400 },  /* фото раз в N с, 0 — только по команде */
+    { "photo_interval",'I', T_INT, &cfg.photo_interval, 0, 86400 },  /* a photo every N s, 0 — on command only */
     { "photo_quality",'J', T_INT, &cfg.photo_quality, 10, 99 },
 #if FEAT_GUN
-    { "photo_gun", 'O', T_INT, &cfg.photo_gun, 0, 1 },          /* по таймеру снимать и gun */
+    { "photo_gun", 'O', T_INT, &cfg.photo_gun, 0, 1 },          /* on the timer, shoot gun too */
 #endif
 #if FEAT_ZOOM
-    { "photo_zoom",'U', T_INT, &cfg.photo_zoom, 0, 1 },         /* фото основного сенсора с зумом, как видео */
+    { "photo_zoom",'U', T_INT, &cfg.photo_zoom, 0, 1 },         /* photos of the main sensor with zoom, like the video */
 #endif
-    { "duration",  't', T_INT, &cfg.total_sec, 0, INT_MAX },    /* 0 — без ограничения */
+    { "duration",  't', T_INT, &cfg.total_sec, 0, INT_MAX },    /* 0 — no limit */
     { "rotate",    'r', T_INT, &cfg.rot180,    0, 1 },
 #if FEAT_LIGHT
-    { "ir",        'n', T_INT, &cfg.ir,        0, 2 },          /* устарело: при пустом light 1 и 2 → ir_mono */
-    { "light",     0,   T_STR, cfg.light,      0, sizeof(cfg.light) },  /* подсветка (5.30, 5.31): см. LIGHT_MODES */
-    { "light_night",0,  T_INT, &cfg.light_night, 0, 4095 },     /* датчик (GPADC) не выше — ночь */
-    { "light_day", 0,   T_INT, &cfg.light_day, 0, 4095 },       /* не ниже — день (между — гистерезис) */
-    { "light_hold",0,   T_INT, &cfg.light_hold, 1, 600 },       /* с, сколько условие должно держаться */
-    { "white_bright",0, T_INT, &cfg.white_bright, 1, 100 },     /* яркость белого в режиме white, %; иначе 100 */
-    { "white_sec", 0,   T_INT, &cfg.white_sec, 1, 3600 },       /* с горения по движению (white_auto) и по кнопке */
+    { "ir",        'n', T_INT, &cfg.ir,        0, 2 },          /* deprecated: with empty light, 1 and 2 → ir_mono */
+    { "light",     0,   T_STR, cfg.light,      0, sizeof(cfg.light) },  /* illumination (5.30, 5.31): see LIGHT_MODES */
+    { "light_night",0,  T_INT, &cfg.light_night, 0, 4095 },     /* sensor (GPADC) not above this — night */
+    { "light_day", 0,   T_INT, &cfg.light_day, 0, 4095 },       /* not below this — day (in between — hysteresis) */
+    { "light_hold",0,   T_INT, &cfg.light_hold, 1, 600 },       /* s, how long the condition must hold */
+    { "white_bright",0, T_INT, &cfg.white_bright, 1, 100 },     /* white brightness in white mode, %; otherwise 100 */
+    { "white_sec", 0,   T_INT, &cfg.white_sec, 1, 3600 },       /* s of light on motion (white_auto) and on a button */
 #endif
 #if FEAT_MOTION
-    { "motion_min",0,   T_INT, &cfg.motion_min, 1, MS_COLS * MS_ROWS },   /* white_auto: ячеек MotionSearch с движением */
+    { "motion_min",0,   T_INT, &cfg.motion_min, 1, MS_COLS * MS_ROWS },   /* white_auto: MotionSearch cells with motion */
 #endif
     { "isp_cfg",   'i', T_STR, cfg.ispcfg,     0, sizeof(cfg.ispcfg) },
     { "record",    'w', T_INT, &cfg.rec,       0, 1 },
@@ -184,23 +184,23 @@ static const struct opt opts[] = {
     { "rtsp_port", 'p', T_INT, &cfg.rtsp_port, 0, 65535 },
     { "rtsp_path", 'P', T_STR, cfg.rtsp_path,  0, sizeof(cfg.rtsp_path) },
     { "rtsp_auth", 'a', T_STR, cfg.rtsp_auth,  0, sizeof(cfg.rtsp_auth) },
-    /* Подробность журнала самого SDK платформы: что означают уровни, знает только она, поэтому переменные
-     * даёт плата (board_log_level, board_log_burst в defaults.h). Плата без своего журнала отдаёт заглушки,
-     * и ключи просто ни на что не влияют — но остаются, чтобы vrec.conf не расходился между камерами. */
+    /* Verbosity of the platform SDK's own log: what the levels mean is known only to it, so the variables
+     * are given by the board (board_log_level, board_log_burst in defaults.h). A board without its own log gives stubs,
+     * and the keys simply affect nothing — but stay, so that vrec.conf does not differ between cameras. */
     { "log_level", 'l', T_INT, &board_log_level, 0, 3 },
-    { "log_burst", 'u', T_INT, &board_log_burst, 0, 1000000 },   /* сообщений с одного места, дальше счётчик; 0 — все */
+    { "log_burst", 'u', T_INT, &board_log_burst, 0, 1000000 },   /* messages from one place, then a counter; 0 — all */
 #if FEAT_ZOOM
-    { "zoom",      'z', T_INT, &cfg.zoom,      0, 10 },         /* ступень 1..10; 0 — зум выключен (только vrec.conf: экономит память, LBC) */
-    { "zoom_ratio",'Z', T_INT, &cfg.zoom_ratio, 110, 1000 },    /* во сколько раз B уже A, x100 */
-    { "zoom_limit",'L', T_INT, &cfg.zoom_limit, 100, 800 },     /* предел цифрового зума на B, x100 */
-    { "zoom_x",    'X', T_INT, &cfg.zoom_x,    -200, 200 },     /* сдвиг центра A к оси B, пиксели */
+    { "zoom",      'z', T_INT, &cfg.zoom,      0, 10 },         /* step 1..10; 0 — zoom off (vrec.conf only: saves memory, LBC) */
+    { "zoom_ratio",'Z', T_INT, &cfg.zoom_ratio, 110, 1000 },    /* how many times narrower B is than A, x100 */
+    { "zoom_limit",'L', T_INT, &cfg.zoom_limit, 100, 800 },     /* digital zoom limit on B, x100 */
+    { "zoom_x",    'X', T_INT, &cfg.zoom_x,    -200, 200 },     /* shift of the A centre to the B axis, pixels */
     { "zoom_y",    'Y', T_INT, &cfg.zoom_y,    -200, 200 },
-    { "ae_trace",  'e', T_INT, &cfg.ae_trace,  0, 1 },          /* отладка: AE по кадрам после переключения A/B */
+    { "ae_trace",  'e', T_INT, &cfg.ae_trace,  0, 1 },          /* debugging: per-frame AE after switching A/B */
 #endif
-    { "lbc",       'j', T_INT, &cfg.lbc,       0, 1 },          /* кадры VI → VENC в сжатом LBC 2.0x, а не NV21 */
+    { "lbc",       'j', T_INT, &cfg.lbc,       0, 1 },          /* VI → VENC frames in compressed LBC 2.0x, not NV21 */
 #if FEAT_GUN
-    { "gun",       'G', T_INT, &cfg.gun,       0, 1 },          /* второй конвейер: vipp 1 (gun) */
-    { "gun_width", 'K', T_INT, &cfg.gun_width, 128, 8192 },      /* как width/height: годные пары — у платы */
+    { "gun",       'G', T_INT, &cfg.gun,       0, 1 },          /* second pipeline: vipp 1 (gun) */
+    { "gun_width", 'K', T_INT, &cfg.gun_width, 128, 8192 },      /* like width/height: valid pairs come from the board */
     { "gun_height",'M', T_INT, &cfg.gun_height, 96, 8192 },
     { "gun_fps",   'F', T_INT, &cfg.gun_fps,   1, 240 },
     { "gun_bitrate",'B', T_INT, &cfg.gun_kbps, 0, 16384 },
@@ -209,87 +209,87 @@ static const struct opt opts[] = {
     { "gun_rtsp_path",'Q', T_STR, cfg.gun_rtsp_path, 0, sizeof(cfg.gun_rtsp_path) },
 #endif
 #if FEAT_NPU
-    { "npu",       'N', T_INT, &cfg.npu,       0, 1 },          /* детекция людей на NPU: основной сенсор */
-    { "npu_rate",  'A', T_INT, &cfg.npu_rate,  1, 15 }, /* прогонов NPU в секунду */
-    { "npu_thr",   'C', T_INT, &cfg.npu_thr,   10, 95 },        /* порог score, % */
+    { "npu",       'N', T_INT, &cfg.npu,       0, 1 },          /* people detection on NPU: main sensor */
+    { "npu_rate",  'A', T_INT, &cfg.npu_rate,  1, 15 }, /* NPU runs per second */
+    { "npu_thr",   'C', T_INT, &cfg.npu_thr,   10, 95 },        /* score threshold, % */
     { "npu_model", 'V', T_STR, cfg.npu_model,  0, sizeof(cfg.npu_model) },
-    { "npu_photo", 'd', T_INT, &cfg.npu_photo, 0, 1 },          /* фото при появлении людей */
+    { "npu_photo", 'd', T_INT, &cfg.npu_photo, 0, 1 },          /* photo when people appear */
     { "npu_classes", 0, T_STR, cfg.npu_classes, 0, sizeof(cfg.npu_classes) },   /* person,car,dog,... */
 #endif
 #if FEAT_GUN
-    { "npu_gun",   0,   T_INT, &cfg.npu_gun,   0, 1 },          /* искать людей на gun (при gun=1), независимо от npu */
-    { "gun_npu_thr", 0, T_INT, &cfg.gun_npu_thr, 10, 95 },      /* порог score на gun, % */
-    { "gun_npu_photo", 0, T_INT, &cfg.gun_npu_photo, 0, 1 },    /* фото при появлении людей на gun */
-    /* буквы кончились — цифры */
+    { "npu_gun",   0,   T_INT, &cfg.npu_gun,   0, 1 },          /* search for people on gun (with gun=1), independently of npu */
+    { "gun_npu_thr", 0, T_INT, &cfg.gun_npu_thr, 10, 95 },      /* score threshold on gun, % */
+    { "gun_npu_photo", 0, T_INT, &cfg.gun_npu_photo, 0, 1 },    /* photo when people appear on gun */
+    /* out of letters — digits */
 #endif
-    { "rec_mode",  '1', T_INT, &cfg.rec_mode,  0, 2 },          /* 0 — непрерывно, 1 — по событию NPU, 2 — зон */
-    { "event_pre", '2', T_INT, &cfg.event_pre, 0, 10 },         /* с до события (предбуфер в RAM) */
-    { "event_post",'3', T_INT, &cfg.event_post, 3, 600 },       /* с после последней детекции */
+    { "rec_mode",  '1', T_INT, &cfg.rec_mode,  0, 2 },          /* 0 — continuous, 1 — on NPU event, 2 — on zone event */
+    { "event_pre", '2', T_INT, &cfg.event_pre, 0, 10 },         /* s before the event (pre-buffer in RAM) */
+    { "event_post",'3', T_INT, &cfg.event_post, 3, 600 },       /* s after the last detection */
 #if FEAT_PTZ
-    { "ptz",       '4', T_INT, &cfg.ptz,       0, 1 },          /* моторы поворота и наклона (ptz.c) */
-    { "ptz_pan_steps",'5', T_INT, &cfg.ptz_pan_steps, 100, 8000 },   /* полный ход pan между упорами, шагов */
-    { "ptz_tilt_steps",'6', T_INT, &cfg.ptz_tilt_steps, 50, 8000 },  /* полный ход tilt, шагов */
-    { "ptz_pan_deg",'7', T_INT, &cfg.ptz_pan_deg, 10, 360 },    /* полный ход pan, градусов (для показа) */
-    { "ptz_tilt_deg",'8', T_INT, &cfg.ptz_tilt_deg, 10, 360 },  /* полный ход tilt, градусов */
-    { "ptz_period",'9', T_INT, &cfg.ptz_period, 1, 255 },       /* период шага в единицах платы; рабочий диапазон держит её hal_ptz.c */
+    { "ptz",       '4', T_INT, &cfg.ptz,       0, 1 },          /* pan and tilt motors (ptz.c) */
+    { "ptz_pan_steps",'5', T_INT, &cfg.ptz_pan_steps, 100, 8000 },   /* full pan travel between end stops, steps */
+    { "ptz_tilt_steps",'6', T_INT, &cfg.ptz_tilt_steps, 50, 8000 },  /* full tilt travel, steps */
+    { "ptz_pan_deg",'7', T_INT, &cfg.ptz_pan_deg, 10, 360 },    /* full pan travel, degrees (for display) */
+    { "ptz_tilt_deg",'8', T_INT, &cfg.ptz_tilt_deg, 10, 360 },  /* full tilt travel, degrees */
+    { "ptz_period",'9', T_INT, &cfg.ptz_period, 1, 255 },       /* step period in board units; the working range is held by its hal_ptz.c */
 #endif
     { "container", '0', T_STR, cfg.container,  0, sizeof(cfg.container) },  /* ts | h264 (mux.c) */
-    /* и цифры кончились */
+    /* out of digits too */
 #if FEAT_WEBRTC
-    { "webrtc_port",'@', T_INT, &cfg.webrtc_port, 0, 65535 },  /* UDP WebRTC (webrtc.c), 0 — выкл. */
+    { "webrtc_port",'@', T_INT, &cfg.webrtc_port, 0, 65535 },  /* UDP WebRTC (webrtc.c), 0 — off */
 #endif
 #if FEAT_PTZ
-    { "ptz_pan_reverse",'#', T_INT, &cfg.ptz_pan_reverse, 0, 1 },   /* left/right в API наоборот (только cgi-bin/api) */
-    { "ptz_pan_shift", 0, T_INT, &cfg.ptz_pan_shift, -5000, 5000 },  /* зоны за сценой: доля кадра на шаг pan × 1e5 */
-    { "ptz_tilt_shift", 0, T_INT, &cfg.ptz_tilt_shift, -5000, 5000 },  /* то же на шаг tilt; 0 — зоны не едут */
-    { "ptz_pan_backlash", 0, T_INT, &cfg.ptz_pan_backlash, 0, 200 },    /* люфт pan, шагов (ptz.c); 0 — не учитывать */
-    { "ptz_tilt_backlash", 0, T_INT, &cfg.ptz_tilt_backlash, 0, 200 },  /* то же у tilt */
+    { "ptz_pan_reverse",'#', T_INT, &cfg.ptz_pan_reverse, 0, 1 },   /* left/right reversed in the API (cgi-bin/api only) */
+    { "ptz_pan_shift", 0, T_INT, &cfg.ptz_pan_shift, -5000, 5000 },  /* zones follow the scene: frame fraction per pan step × 1e5 */
+    { "ptz_tilt_shift", 0, T_INT, &cfg.ptz_tilt_shift, -5000, 5000 },  /* same per tilt step; 0 — zones do not move */
+    { "ptz_pan_backlash", 0, T_INT, &cfg.ptz_pan_backlash, 0, 200 },    /* pan backlash, steps (ptz.c); 0 — ignore */
+    { "ptz_tilt_backlash", 0, T_INT, &cfg.ptz_tilt_backlash, 0, 200 },  /* same for tilt */
 #endif
 #if FEAT_AUDIO
     { "audio",     '$', T_STR, cfg.audio,      0, sizeof(cfg.audio) },   /* off | aac | g711a (audio.c, 5.20) */
-    { "audio_rate",'%', T_INT, &cfg.audio_rate, 8000, 16000 }, /* Гц: 8000 или 16000 */
-    { "audio_bitrate",'^', T_INT, &cfg.audio_kbps, 16, 128 },  /* AAC, кбит/с */
-    { "mic_gain",  '&', T_INT, &cfg.mic_gain,   0, 31 },          /* аналоговое усиление микрофона, дБ */
-    { "audio_dump",'*', T_STR, cfg.audio_dump, 0, sizeof(cfg.audio_dump) },  /* проверка: пакеты звука в файл */
-    { "audio_record",'(', T_INT, &cfg.audio_record, 0, 1 },   /* звук в файлы .ts (только audio=aac) */
-    { "audio_live",')', T_INT, &cfg.audio_live, 0, 1 },       /* звук в RTSP и WebRTC */
-    { "agc",       '[', T_INT, &cfg.agc,       0, 1 },          /* АРУ звука (audio.c) */
-    { "agc_target",']', T_INT, &cfg.agc_target, -40, -3 },      /* целевой уровень, dBFS (RMS) */
-    { "agc_max_gain",'{', T_INT, &cfg.agc_max_gain, 0, 30 },    /* предел усиления АРУ, дБ */
-    { "agc_speed", '}', T_INT, &cfg.agc_speed, 1, 30 },         /* подъём усиления, дБ/с */
-    { "agc_noise_floor",'~', T_INT, &cfg.agc_noise_floor, -80, -20 },   /* ниже — не усиливать дальше, dBFS */
-    { "aec",       0,   T_INT, &cfg.aec,       0, 1 },          /* подавление эха динамика (AEC MPP, 5.21) */
-    { "aec_delay", 0,   T_INT, &cfg.aec_delay, 0, 500 },        /* задержка опоры AEC, мс */
-    { "ans",       0,   T_INT, &cfg.ans,       0, 1 },          /* шумоподавление MPP (до АРУ) */
-    { "ans_mode",  0,   T_INT, &cfg.ans_mode,  0, 3 },          /* 0..3: сильнее — больше искажений голоса */
+    { "audio_rate",'%', T_INT, &cfg.audio_rate, 8000, 16000 }, /* Hz: 8000 or 16000 */
+    { "audio_bitrate",'^', T_INT, &cfg.audio_kbps, 16, 128 },  /* AAC, kbit/s */
+    { "mic_gain",  '&', T_INT, &cfg.mic_gain,   0, 31 },          /* analog microphone gain, dB */
+    { "audio_dump",'*', T_STR, cfg.audio_dump, 0, sizeof(cfg.audio_dump) },  /* check: audio packets into a file */
+    { "audio_record",'(', T_INT, &cfg.audio_record, 0, 1 },   /* audio into .ts files (audio=aac only) */
+    { "audio_live",')', T_INT, &cfg.audio_live, 0, 1 },       /* audio into RTSP and WebRTC */
+    { "agc",       '[', T_INT, &cfg.agc,       0, 1 },          /* audio AGC (audio.c) */
+    { "agc_target",']', T_INT, &cfg.agc_target, -40, -3 },      /* target level, dBFS (RMS) */
+    { "agc_max_gain",'{', T_INT, &cfg.agc_max_gain, 0, 30 },    /* AGC gain limit, dB */
+    { "agc_speed", '}', T_INT, &cfg.agc_speed, 1, 30 },         /* gain rise, dB/s */
+    { "agc_noise_floor",'~', T_INT, &cfg.agc_noise_floor, -80, -20 },   /* below this — do not amplify further, dBFS */
+    { "aec",       0,   T_INT, &cfg.aec,       0, 1 },          /* speaker echo cancellation (AEC MPP, 5.21) */
+    { "aec_delay", 0,   T_INT, &cfg.aec_delay, 0, 500 },        /* AEC reference delay, ms */
+    { "ans",       0,   T_INT, &cfg.ans,       0, 1 },          /* MPP noise reduction (before AGC) */
+    { "ans_mode",  0,   T_INT, &cfg.ans_mode,  0, 3 },          /* 0..3: stronger — more voice distortion */
 #endif
 #if FEAT_OSD
-    { "osd",       '!', T_INT, &cfg.osd,       0, 1 },          /* OSD на картинке (osd.c, 5.28) */
+    { "osd",       '!', T_INT, &cfg.osd,       0, 1 },          /* OSD on the picture (osd.c, 5.28) */
     { "osd_items", '=', T_STR, cfg.osd_items,  0, sizeof(cfg.osd_items) },  /* time,text,res,fps,kbps,rec,file,boxes */
-    { "osd_text",  '<', T_STR, cfg.osd_text,   0, sizeof(cfg.osd_text) },   /* свой текст: латиница, кириллица, цифры, знаки */
+    { "osd_text",  '<', T_STR, cfg.osd_text,   0, sizeof(cfg.osd_text) },   /* custom text: Latin, Cyrillic, digits, punctuation */
     { "osd_time_fmt",'+', T_STR, cfg.osd_time_fmt, 0, sizeof(cfg.osd_time_fmt) },   /* strftime */
     { "osd_pos",   '>', T_STR, cfg.osd_pos,    0, sizeof(cfg.osd_pos) },    /* tl | tr | bl | br */
-    { "mask",      '|', T_STR, cfg.mask,       0, sizeof(cfg.mask) },       /* маски основного: x0,y0,x1,y1 | p:x,y,...; % */
+    { "mask",      '|', T_STR, cfg.mask,       0, sizeof(cfg.mask) },       /* main masks: x0,y0,x1,y1 | p:x,y,...; % */
 #endif
 #if FEAT_GUN
-    { "gun_mask",  '.', T_STR, cfg.gun_mask,   0, sizeof(cfg.gun_mask) },   /* маски gun */
-    { "gun_osd",   0,   T_INT, &cfg.gun_osd,   0, 1 },          /* OSD gun: те же ключи с gun_, свои значения */
+    { "gun_mask",  '.', T_STR, cfg.gun_mask,   0, sizeof(cfg.gun_mask) },   /* gun masks */
+    { "gun_osd",   0,   T_INT, &cfg.gun_osd,   0, 1 },          /* gun OSD: the same keys with gun_, own values */
     { "gun_osd_items", 0, T_STR, cfg.gun_osd_items, 0, sizeof(cfg.gun_osd_items) },
     { "gun_osd_text", 0, T_STR, cfg.gun_osd_text, 0, sizeof(cfg.gun_osd_text) },
     { "gun_osd_time_fmt", 0, T_STR, cfg.gun_osd_time_fmt, 0, sizeof(cfg.gun_osd_time_fmt) },
     { "gun_osd_pos", 0, T_STR, cfg.gun_osd_pos, 0, sizeof(cfg.gun_osd_pos) },
 #endif
 #if FEAT_SPEAKER
-    { "spk",       0,   T_INT, &cfg.spk,       0, 1 },          /* динамик (speaker.c, 5.21) */
-    { "spk_volume",0,   T_INT, &cfg.spk_volume, 0, 100 },       /* громкость: 100 = 0 дБ, шаг 0.4 дБ */
-    { "spk_max",   0,   T_INT, &cfg.spk_max,   0, 100 },        /* предел громкости */
-    { "spk_talk_volume",0, T_INT, &cfg.spk_talk_volume, 0, 100 },  /* громкость разговора (домофон) */
-    { "spk_talk_agc",0,  T_INT, &cfg.spk_talk_agc, 0, 1 },     /* АРУ голоса из браузера */
+    { "spk",       0,   T_INT, &cfg.spk,       0, 1 },          /* speaker (speaker.c, 5.21) */
+    { "spk_volume",0,   T_INT, &cfg.spk_volume, 0, 100 },       /* volume: 100 = 0 dB, step 0.4 dB */
+    { "spk_max",   0,   T_INT, &cfg.spk_max,   0, 100 },        /* volume limit */
+    { "spk_talk_volume",0, T_INT, &cfg.spk_talk_volume, 0, 100 },  /* talk volume (intercom) */
+    { "spk_talk_agc",0,  T_INT, &cfg.spk_talk_agc, 0, 1 },     /* AGC for voice from the browser */
 #endif
 };
 #define NOPTS (sizeof(opts) / sizeof(opts[0]))
 
-/* ---------- vrec.conf и ключи ---------- */
+/* ---------- vrec.conf and keys ---------- */
 
 static int set_opt(const struct opt *o, const char *val, const char *where)
 {
@@ -334,7 +334,7 @@ static char *trim(char *s)
     return s;
 }
 
-/* key=value, # — комментарий. must = 0: файла может не быть. Возвращает 0, 1 — файла нет, -1 — ошибка. */
+/* key=value, # — comment. must = 0: the file may be absent. Returns 0, 1 — no file, -1 — error. */
 int load_conf(const char *path, int must)
 {
     char line[512], where[300];
@@ -387,13 +387,13 @@ int load_conf(const char *path, int must)
     return rc;
 }
 
-/* Проверки, в которых участвует больше одной настройки. */
+/* Checks that involve more than one setting. */
 static int check_cfg(void)
 {
     /*
-     * Сначала — то, без чего камера не поднимется и что обязана была задать плата (defaults.h). Это не
-     * ошибка пользователя, а ошибка сборки платы, поэтому и говорится прямо про board_defaults: иначе
-     * первым симптомом будет деление на ноль или пустой путь где-нибудь в кодере.
+     * First, what the camera cannot come up without and what the board had to set (defaults.h). This is not
+     * a user error but a board build error, so it speaks plainly of board_defaults: otherwise
+     * the first symptom would be a division by zero or an empty path somewhere in the encoder.
      */
     if (cfg.width <= 0 || cfg.height <= 0 || cfg.fps <= 0 || cfg.sensor_fps <= 0) {
         fprintf(stderr, "vrec: board_defaults() left the frame unset (%dx%d @ %d, sensor %d): "
@@ -401,14 +401,14 @@ static int check_cfg(void)
                 cfg.width, cfg.height, cfg.fps, cfg.sensor_fps);
         return -1;
     }
-    if (!cfg.container[0] || !cfg.full_policy[0]) {     /* status сюда не входит: -S "" — «не писать» (api) */
+    if (!cfg.container[0] || !cfg.full_policy[0]) {     /* status is not included here: -S "" — "do not write" (api) */
         fprintf(stderr, "vrec: board_defaults() left container or full_policy empty\n");
         return -1;
     }
 #if FEAT_LIGHT
-    if (!cfg.light[0])                  /* старый vrec.conf: ir=0|1|2 */
+    if (!cfg.light[0])                  /* old vrec.conf: ir=0|1|2 */
         snprintf(cfg.light, sizeof(cfg.light), "%s", LIGHT_MODES[cfg.ir ? L_IR_MONO : L_OFF]);
-    if (!strcmp(cfg.light, "ir_color"))  /* режим убран, старый vrec.conf не должен оставить камеру без видео */
+    if (!strcmp(cfg.light, "ir_color"))  /* the mode is removed, an old vrec.conf must not leave the camera without video */
         snprintf(cfg.light, sizeof(cfg.light), "%s", LIGHT_MODES[L_IR_MONO]);
     if (light_mode_idx(cfg.light) < 0) {
         fprintf(stderr, "vrec: light must be off, ir_mono, white, white_night or white_auto\n");
@@ -420,10 +420,10 @@ static int check_cfg(void)
     }
 #endif
     /*
-     * Размер не из таблицы платы — понизить до самого большого, который плата признаёт, а не оставить
-     * камеру без видео: в vrec.conf могло остаться значение с прежней прошивки (на V851SE так убирали
-     * 1920x1080, переставшее влезать в память). Плата перечисляет размеры по убыванию, поэтому годный
-     * максимум — первая запись.
+     * A size not from the board table — lower it to the largest one the board accepts, rather than leave
+     * the camera without video: vrec.conf may still hold a value from a previous firmware (that is how on V851SE
+     * 1920x1080, which stopped fitting in memory, was removed). The board lists sizes in descending order, so the valid
+     * maximum is the first entry.
      */
     board_sizes();
     if (size_idx(cfg.width, cfg.height) < 0) {
@@ -440,7 +440,7 @@ static int check_cfg(void)
         cfg.gun_height = sizes[0].h;
     }
 #endif
-    /* sensor_fps снизили, а fps остались прежние — понизить, а не оставить камеру без видео. */
+    /* sensor_fps was lowered but fps stayed the same — lower it rather than leave the camera without video. */
     if (cfg.fps > cfg.sensor_fps) {
         fprintf(stderr, "vrec: fps %d above sensor_fps %d, using %d\n", cfg.fps, cfg.sensor_fps, cfg.sensor_fps);
         cfg.fps = cfg.sensor_fps;
@@ -470,7 +470,7 @@ static int check_cfg(void)
         return -1;
     }
 #if FEAT_NPU
-    {                                       /* npu_classes: имена COCO (coco.c) или classN, через запятую */
+    {                                       /* npu_classes: COCO names (coco.c) or classN, comma-separated */
         char buf[sizeof(cfg.npu_classes)], *t, *save = NULL;
 
         snprintf(buf, sizeof(buf), "%s", cfg.npu_classes);
@@ -484,7 +484,7 @@ static int check_cfg(void)
             }
         }
     }
-    /* rec_mode=1 — запись по людям, её даёт только NPU. rec_mode=2 — по зонам: там работает движение. */
+    /* rec_mode=1 — recording on people, only the NPU gives that. rec_mode=2 — on zones: motion works there. */
     if (cfg.rec_mode == 1 && !cfg.npu
 # if FEAT_GUN
         && !(cfg.npu_gun && cfg.gun)
@@ -536,7 +536,7 @@ static int check_cfg(void)
         fprintf(stderr, "vrec: audio_rate must be 8000 or 16000\n");
         return -1;
     }
-    /* С audio=off запись звука — просто сохранённый выбор: иначе звук нельзя было бы выключить, не сняв её. */
+    /* With audio=off, audio recording is just a saved choice: otherwise sound could not be turned off without unsetting it. */
     if (cfg.audio_record && strcmp(cfg.audio, "aac") && strcmp(cfg.audio, "off")) {
         fprintf(stderr, "vrec: audio_record=1 needs audio=aac (sound in MPEG-TS files)\n");
         return -1;
@@ -610,7 +610,7 @@ static int check_cfg(void)
     return 0;
 }
 
-/* Все настройки одним объектом. Пароль RTSP не выводится: "user:*". */
+/* All settings as one object. The RTSP password is not output: "user:*". */
 void json_config(FILE *f)
 {
     struct json j;
@@ -636,13 +636,13 @@ void json_config(FILE *f)
 }
 
 /*
- * Подсказка. Раньше здесь был расписанный от руки список умолчаний («-W 1280 -H 720 -f 15 ...»); теперь
- * умолчания задаёт плата, поэтому такой список врал бы на любой другой камере. Числа печатаются те, что
- * сейчас в cfg: usage зовётся после board_defaults, то есть это и есть умолчания платы (а если -c уже
- * прочитан — то, что получится).
+ * Help text. There used to be a hand-written list of defaults here ("-W 1280 -H 720 -f 15 ..."); now
+ * the defaults are set by the board, so such a list would lie on any other camera. The numbers printed are those
+ * now in cfg: usage is called after board_defaults, that is, these are the board defaults (and if -c has already
+ * been read — what will result).
  *
- * Перечень ключей тоже не дублируется: он выводится из таблицы opts, которая здесь единственный источник
- * правды о том, какие ключи есть.
+ * The list of keys is not duplicated either: it is derived from the opts table, which is the only source
+ * of truth here about which keys exist.
  */
 static void usage(void)
 {
@@ -662,7 +662,7 @@ static void usage(void)
     print_sizes(stderr);
     fprintf(stderr, "\nfps (-f, -F), not above sensor_fps=%d: ", cfg.sensor_fps);
     print_fps(stderr, 0);
-    fprintf(stderr, "\nfps by size (-f, -F): ");         /* эту строку разбирает cgi-bin/api (vrec_help) */
+    fprintf(stderr, "\nfps by size (-f, -F): ");         /* this line is parsed by cgi-bin/api (vrec_help) */
     for (int i = 0; i < nsizes; i++) {
         fprintf(stderr, "%s%dx%d=", i ? " " : "", sizes[i].w, sizes[i].h);
         print_fps(stderr, 0);
@@ -672,7 +672,7 @@ static void usage(void)
         fprintf(stderr, " %dx%d=%d", sizes[i].w, sizes[i].h, sizes[i].kbps);
     fprintf(stderr, "\nsegment MiB limit: %d (FAT32)\n", SEG_MAX_MB);
 
-    /* Ключи и то, что в них сейчас: умолчание платы видно прямо здесь, выдумывать его не нужно. */
+    /* Keys and what is in them now: the board default is visible right here, no need to make it up. */
     fprintf(stderr, "\nconf keys (key=value in " VREC_CONF ", or the flag), current values:\n");
     for (unsigned i = 0; i < NOPTS; i++) {
         const struct opt *o = &opts[i];
@@ -681,28 +681,28 @@ static void usage(void)
         if (o->flag)
             fprintf(stderr, " -%c ", o->flag);
         else
-            fprintf(stderr, "    ");    /* ключ только для vrec.conf: букв и цифр не осталось */
+            fprintf(stderr, "    ");    /* a vrec.conf-only key: no letters or digits left */
         if (o->type == T_INT)
             fprintf(stderr, " = %-10d  (%d..%d)", *(int *)o->p, o->min, o->max);
         else if (o->p == cfg.rtsp_auth && cfg.rtsp_auth[0])
-            fprintf(stderr, " = user:*");   /* пароль не показываем, как и в json_config */
+            fprintf(stderr, " = user:*");   /* the password is not shown, as in json_config */
         else
             fprintf(stderr, " = %s", (const char *)o->p);
         fputc('\n', stderr);
     }
 }
 
-/* Ключи командной строки. Файл настроек (-c) читается раньше, в main, чтобы ключи его перекрывали. */
+/* Command line keys. The settings file (-c) is read earlier, in main, so that the keys override it. */
 int parse_args(int argc, char **argv, int *test)
 {
     char optstr[2 * NOPTS + 8], where[4];
     unsigned i, n = 0;
     int opt;
 
-    defaults_once();                    /* vrec.conf мог не существовать: load_conf тогда вышел раньше */
+    defaults_once();                    /* vrec.conf might not exist: load_conf then returned earlier */
 
     for (i = 0; i < NOPTS; i++) {
-        if (!opts[i].flag)                  /* ключ только для vrec.conf: букв и цифр не осталось */
+        if (!opts[i].flag)                  /* a vrec.conf-only key: no letters or digits left */
             continue;
         optstr[n++] = opts[i].flag;
         optstr[n++] = ':';

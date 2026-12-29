@@ -1,26 +1,26 @@
 /*
- * hal_light.h — ИК-подсветка, механический IR-cut, белый свет, датчик освещённости.
+ * hal_light.h — IR illumination, mechanical IR-cut, white light, light sensor.
  *
- * Общая логика (режимы, день/ночь по двум замерам, белый по движению, удержание) — в
- * src/core/light.c. Сюда вынесено только то, чем это делается на железе: на V851SE импульс
- * IR-cut идёт через тот же TMI8150, что и моторы, и потому сидит под общим с PTZ мьютексом;
- * на другой плате это может быть пара GPIO. Такую связь HAL прячет внутри себя.
+ * The common logic (modes, day/night by two measurements, white light on motion, hold) is in
+ * src/core/light.c. Only what this is done with in hardware lives here: on V851SE the IR-cut
+ * pulse goes through the same TMI8150 as the motors, and therefore sits under a mutex shared with PTZ;
+ * on another board it may be a pair of GPIOs. The HAL hides such a dependency inside itself.
  */
 #ifndef IPCAM_HAL_LIGHT_H
 #define IPCAM_HAL_LIGHT_H
 
-enum { HAL_IR_OFF, HAL_IR_ON };         /* положение механического фильтра IR-cut */
+enum { HAL_IR_OFF, HAL_IR_ON };         /* position of the mechanical IR-cut filter */
 
-int hal_light_init(void);               /* лампы погашены, фильтр не тронут */
-void hal_light_deinit(void);            /* погасить всё; повторный вызов безопасен */
+int hal_light_init(void);               /* lamps off, filter not touched */
+void hal_light_deinit(void);            /* turn everything off; calling again is safe */
 
-int hal_ircut_set(int mode);            /* HAL_IR_*: импульс на механику фильтра */
-int hal_ir_led(int on);                 /* ИК-светодиоды */
-int hal_white_led(int percent);         /* белый свет, 0..100; плата без регулировки — 0 или 100 */
+int hal_ircut_set(int mode);            /* HAL_IR_*: pulse to the filter mechanics */
+int hal_ir_led(int on);                 /* IR LEDs */
+int hal_white_led(int percent);         /* white light, 0..100; a board without dimming — 0 or 100 */
 
-/* Датчик освещённости (ADC, GPIO или оценка по экспозиции ISP): больше — светлее.
- * Возвращает 0 и значение 0..4095 в единицах платы (в них же пороги light_night, light_day), -1 — датчика нет. */
+/* Light sensor (ADC, GPIO or an estimate from the ISP exposure): higher means brighter.
+ * Returns 0 and a value 0..4095 in board units (thresholds light_night, light_day are in the same ones), -1 — no sensor. */
 int hal_light_sensor(int *value);
-int hal_light_sensor_sat(void);         /* с этого значения датчик в потолке: ярче он уже не различает */
+int hal_light_sensor_sat(void);         /* from this value on the sensor is saturated: it no longer distinguishes anything brighter */
 
 #endif

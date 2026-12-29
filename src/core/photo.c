@@ -1,7 +1,7 @@
 /*
- * photo.c — поток фото: JPEG на карту по таймеру, команде (SIGHUP, /tmp/vrec.photo) и событию (люди, зоны);
- * миниатюры записей и фото; снимки по HTTP (/tmp/vrec.snap) без карты — ими же делаются миниатюры пресетов PTZ.
- * Сам кадр в JPEG отдаёт HAL (hal_snap_get).
+ * photo.c — photo thread: JPEG to the SD card on a timer, a command (SIGHUP, /tmp/vrec.photo) and an event (people, zones);
+ * thumbnails of recordings and photos; snapshots over HTTP (/tmp/vrec.snap) without the SD card — PTZ preset thumbnails are made with them too.
+ * The frame as JPEG itself comes from the HAL (hal_snap_get).
  */
 #define LOG_TAG "vrec"
 #include <errno.h>
@@ -14,20 +14,20 @@
 #include "core/core.h"
 #include "hal/hal_video.h"
 
-/* Фото: для /tmp/vrec.json, под g_smtx. */
+/* Photo: for /tmp/vrec.json, under g_smtx. */
 static struct {
     unsigned long count, errors;
     char last[300], error[160];
 } ph;
 
-/* Снимки по HTTP: для /tmp/vrec.json, под g_smtx. */
+/* Snapshots over HTTP: for /tmp/vrec.json, under g_smtx. */
 static struct {
     unsigned long count, cached, errors;
-    int ms;                             /* сколько шёл последний снимок */
+    int ms;                             /* how long the last snapshot took */
     char error[160];
 } snp;
 
-void photo_json(FILE *f)                /* объект "photo" для /tmp/vrec.json; вызывается под g_smtx */
+void photo_json(FILE *f)                /* "photo" object for /tmp/vrec.json; called under g_smtx */
 {
     struct json j;
 
@@ -41,7 +41,7 @@ void photo_json(FILE *f)                /* объект "photo" для /tmp/vrec
     json_end(&j);
 }
 
-void snap_json(FILE *f)                 /* объект "snap" для /tmp/vrec.json; вызывается под g_smtx */
+void snap_json(FILE *f)                 /* "snap" object for /tmp/vrec.json; called under g_smtx */
 {
     struct json j;
 
@@ -59,9 +59,9 @@ void snap_json(FILE *f)                 /* объект "snap" для /tmp/vrec.
 #define PHOTO_RESULT "/tmp/vrec.photo.json"
 
 volatile sig_atomic_t g_photo_cmd;
-static volatile int g_person_photo;     /* npu.c: появились люди — снять фото (photo_thread), бит — конвейер */
-static volatile int g_zone_photo;       /* zones.c: началось событие зоны — снять фото, бит — конвейер */
-#define EVENT_PHOTO_GAP 10              /* с между фото по событию */
+static volatile int g_person_photo;     /* npu.c: people appeared — take a photo (photo_thread), bit — pipeline */
+static volatile int g_zone_photo;       /* zones.c: a zone event started — take a photo, bit — pipeline */
+#define EVENT_PHOTO_GAP 10              /* s between event photos */
 
 void vrec_person_event(int src)
 {
@@ -82,14 +82,14 @@ void vrec_zone_photo(int src)
     __sync_fetch_and_or(&g_zone_photo, 1 << (src ? 1 : 0));
 }
 
-static pthread_mutex_t g_pmtx = PTHREAD_MUTEX_INITIALIZER;  /* снимок против остановки конвейера (gun) */
+static pthread_mutex_t g_pmtx = PTHREAD_MUTEX_INITIALIZER;  /* snapshot versus pipeline stop (gun) */
 static pthread_t photo_th;
 static int photo_th_on;
 
-/* ---------- миниатюры ----------
- * Отдельный снимок шириной от THUMB_W в файл <раздел>/thumb/photo/ГГГГММДД/<имя фото> или
- * <раздел>/thumb/video/ГГГГММДД/<имя сегмента>.jpg — список записей на странице показывает их вместо полных файлов.
- * Для сегмента кадр снимается в момент открытия файла. Удаляет их store.c вместе с записью. */
+/* ---------- thumbnails ----------
+ * A separate snapshot with a width from THUMB_W into the file <partition>/thumb/photo/YYYYMMDD/<photo name> or
+ * <partition>/thumb/video/YYYYMMDD/<segment name>.jpg — the recordings list on the page shows them instead of the full files.
+ * For a segment the frame is taken at the moment the file is opened. store.c deletes them together with the recording. */
 #define THUMB_W 320
 #define THUMB_Q 70
 
@@ -100,7 +100,7 @@ static const char *path_base(const char *p)
     return b ? b + 1 : p;
 }
 
-/* <thumb_dir>/video/<день — первые 8 цифр имени>/<имя сегмента без расширения>.jpg */
+/* <thumb_dir>/video/<day — first 8 digits of the name>/<segment name without extension>.jpg */
 static void video_thumb_path(const char *video, char *out, size_t len)
 {
     const char *b = path_base(video), *dot = strrchr(b, '.');
@@ -108,7 +108,7 @@ static void video_thumb_path(const char *video, char *out, size_t len)
     snprintf(out, len, "%s/video/%.8s/%.*s.jpg", thumb_dir, b, (int)(dot ? dot - b : (long)strlen(b)), b);
 }
 
-/* Миниатюра ta → tb: другой день — другой каталог. */
+/* Thumbnail ta → tb: another day means another directory. */
 static void thumb_move(const char *ta, const char *tb)
 {
     char dir[300], *sl;
@@ -118,11 +118,11 @@ static void thumb_move(const char *ta, const char *tb)
         *sl = '\0';
         mkdir_p(dir);
     }
-    rename(ta, tb);                                 /* миниатюры может и не быть (thumbs выключены, ошибка) */
-    parent_rmdir(ta);                               /* каталог дня 1970 опустел — убрать */
+    rename(ta, tb);                                 /* there may be no thumbnail (thumbs off, error) */
+    parent_rmdir(ta);                               /* the 1970 day directory became empty — remove it */
 }
 
-/* Миниатюра сегмента from — к сегменту to (переименован, когда выставились часы). */
+/* Thumbnail of segment from — to segment to (renamed when the clock was set). */
 static void video_thumb_move(const char *from, const char *to)
 {
     char ta[300], tb[300];
@@ -132,7 +132,7 @@ static void video_thumb_move(const char *from, const char *to)
     thumb_move(ta, tb);
 }
 
-/* Снимок в файл через .new: читатель не увидит половину. sn (может быть NULL) — что получилось. */
+/* Snapshot into a file via .new: the reader will not see half of it. sn (may be NULL) — what came out. */
 struct snap_out {
     int w, h;
     unsigned bytes;
@@ -164,7 +164,7 @@ static int shot_save(struct pipe *p, int width, int quality, const char *path, s
         sn->h = s.h;
         sn->bytes = s.len;
     }
-    hal_snap_release(p, &s);                        /* до закрытия файла: кодер ждать карту не должен */
+    hal_snap_release(p, &s);                        /* before the file is closed: the encoder must not wait for the SD card */
     if (!f)
         e = errno ? errno : EIO;
     else if (fclose(f) && !e)
@@ -194,7 +194,7 @@ static int thumb_take(struct pipe *p, const char *path, char *err, size_t elen)
     return shot_save(p, THUMB_W, THUMB_Q, path, NULL, err, elen);
 }
 
-/* Миниатюра сегмента video. */
+/* Thumbnail of the video segment. */
 static int video_thumb(struct pipe *p, const char *video, char *err, size_t elen)
 {
     char path[300];
@@ -207,8 +207,8 @@ static int video_thumb(struct pipe *p, const char *video, char *err, size_t elen
     return thumb_take(p, path, err, elen);
 }
 
-/* Имя фото по времени t: день и <photo_dir>/<день>/ччммсс<suffix>[_N].jpg, N — если такой файл уже есть. Каталог дня
- * создаётся здесь; -1 и errno — не создался. */
+/* Photo name by time t: the day and <photo_dir>/<day>/HHMMSS<suffix>[_N].jpg, N if such a file already exists. The day directory
+ * is created here; -1 and errno — it was not created. */
 static int photo_path(const char *suffix, time_t t, char *day, size_t dlen, char *path, size_t plen)
 {
     char ts[12];
@@ -227,13 +227,13 @@ static int photo_path(const char *suffix, time_t t, char *day, size_t dlen, char
     return 0;
 }
 
-/* Фото, снятые до установки часов (имена 1970): когда часы встанут, photo_nosync_fix даст им настоящее время, как
- * record.c — сегментам. Только поток фото. Без сети часы не встанут никогда — список ограничен, лишние остаются в 1970. */
+/* Photos taken before the clock was set (1970 names): when the clock is set, photo_nosync_fix gives them the real time, as
+ * record.c does for segments. Photo thread only. Without a network the clock will never be set — the list is limited, the extra ones stay in 1970. */
 #define NOSYNC_MAX 256
 static struct {
-    char name[32];                      /* <день>/<файл> */
+    char name[32];                      /* <day>/<file> */
     const char *suffix;
-    double t;                           /* now_sec() снимка */
+    double t;                           /* now_sec() of the snapshot */
 } nosync[NOSYNC_MAX];
 static int nosync_n;
 
@@ -241,7 +241,7 @@ static void photo_nosync_add(const struct pipe *p, const char *day, const char *
 {
     if (nosync_n == NOSYNC_MAX) {
         msg("photo: clock is not set, over %d photos: %s and later keep 1970 names", NOSYNC_MAX, path);
-        nosync_n++;                     /* сказать один раз */
+        nosync_n++;                     /* say it once */
     }
     if (nosync_n > NOSYNC_MAX)
         return;
@@ -259,7 +259,7 @@ static void photo_nosync_fix(void)
         time_t t = time(NULL) - (time_t)(now_sec() - nosync[i].t + 0.5);
 
         snprintf(from, sizeof(from), "%s/%s", photo_dir, nosync[i].name);
-        if (access(from, F_OK))                     /* уже удалено: место или руками */
+        if (access(from, F_OK))                     /* already deleted: for space or by hand */
             continue;
         if (photo_path(nosync[i].suffix, t, day, sizeof(day), to, sizeof(to)) || access(to, F_OK) == 0 ||
             rename(from, to)) {
@@ -284,14 +284,14 @@ static void photo_nosync_fix(void)
     status_write(NULL);
 }
 
-/* Фото с конвейера p в <photo_dir>/ГГГГММДД/ччммсс<suffix>.jpg и миниатюра к нему. */
+/* Photo from pipeline p into <photo_dir>/YYYYMMDD/HHMMSS<suffix>.jpg and a thumbnail for it. */
 static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t elen)
 {
     char day[12], tpath[300], terr[160];
     double t0 = now_sec();
     struct snap_out sn;
     time_t t = time(NULL);
-    int synced = t > CLOCK_SANE;                    /* по тому же t, что в имени: часы могут встать сейчас */
+    int synced = t > CLOCK_SANE;                    /* by the same t as in the name: the clock may get set right now */
 
     path[0] = '\0';
     if (!cfg.rec) {
@@ -310,13 +310,13 @@ static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t
     }
     errno = 0;
     if (shot_save(p, 0, cfg.photo_quality, path, &sn, err, elen)) {
-        if (errno)                                  /* не записалось; без errno — не дал кадра кодер */
+        if (errno)                                  /* not written; without errno — the encoder gave no frame */
             store_kick(errno == ENOSPC);
         path[0] = '\0';
         return -1;
     }
     snprintf(tpath, sizeof(tpath), "%s/photo/%s/%s", thumb_dir, day, path_base(path));
-    if (thumb_take(p, tpath, terr, sizeof(terr)))   /* без миниатюры страница покажет само фото */
+    if (thumb_take(p, tpath, terr, sizeof(terr)))   /* without a thumbnail the page shows the photo itself */
         msg("photo: thumbnail: %s", terr);
     if (!synced)
         photo_nosync_add(p, day, path, t0);
@@ -324,11 +324,11 @@ static int photo_take(struct pipe *p, char *path, size_t plen, char *err, size_t
     return 0;
 }
 
-/* Миниатюры сегментов: поток кодера открыл файл — запрос в photo_thread (снимок там идёт ~0.1–0.3 с). */
+/* Segment thumbnails: the encoder thread opened a file — a request to photo_thread (the snapshot there takes ~0.1–0.3 s). */
 static pthread_mutex_t g_tmtx = PTHREAD_MUTEX_INITIALIZER;
-static char thumb_cur[2][300], thumb_to[2][300];   /* под g_tmtx: сегмент, чья миниатюра снимается, и его новое имя */
-/* Под g_tmtx: очередь запросов по конвейерам, "" — пусто. Два места: когда часы выставились, поток кодера за один
- * кадр закрывает сегмент 1970 (его запрос переименовывается) и открывает следующий — оба должны дождаться потока фото. */
+static char thumb_cur[2][300], thumb_to[2][300];   /* under g_tmtx: the segment whose thumbnail is being taken, and its new name */
+/* Under g_tmtx: request queue per pipeline, "" — empty. Two slots: when the clock is set, the encoder thread in one
+ * frame closes the 1970 segment (its request gets renamed) and opens the next one — both must wait for the photo thread. */
 #define THUMB_REQS 2
 static char thumb_req[2][THUMB_REQS][300];
 static volatile int g_thumb_want;
@@ -341,7 +341,7 @@ void video_thumb_request(const struct pipe *p, const char *video)
     pthread_mutex_lock(&g_tmtx);
     for (k = 0; k < THUMB_REQS && q[k][0]; k++)
         ;
-    if (k == THUMB_REQS) {                             /* поток фото не успевает: теряется самый старый запрос */
+    if (k == THUMB_REQS) {                             /* the photo thread cannot keep up: the oldest request is lost */
         memmove(q[0], q[1], (THUMB_REQS - 1) * sizeof(q[0]));
         k = THUMB_REQS - 1;
     }
@@ -350,8 +350,8 @@ void video_thumb_request(const struct pipe *p, const char *video)
     pthread_mutex_unlock(&g_tmtx);
 }
 
-/* record.c: сегмент from переименован в to (часы выставлены). Миниатюра уже есть — переименовать; ещё в очереди —
- * поправить имя в запросе; снимается сейчас — переименует video_thumbs, когда закончит. */
+/* record.c: segment from was renamed to to (clock set). If the thumbnail already exists — rename it; if still queued —
+ * fix the name in the request; if being taken now — video_thumbs renames it when done. */
 void video_thumb_renamed(const struct pipe *p, const char *from, const char *to)
 {
     int i = p->id ? 1 : 0, k;
@@ -373,10 +373,10 @@ static void video_thumbs(void)
 {
     char video[300], e[160];
 
-    g_thumb_want = 0;                               /* запрос, пришедший позже, выставит снова */
+    g_thumb_want = 0;                               /* a request that came later will set it again */
     for (int i = 0; i < npipes && i < 2; i++) {
         for (;;) {
-            pthread_mutex_lock(&g_tmtx);            /* первый в очереди — в работу */
+            pthread_mutex_lock(&g_tmtx);            /* the first in the queue goes into work */
             snprintf(video, sizeof(video), "%s", thumb_req[i][0]);
             memmove(thumb_req[i][0], thumb_req[i][1], (THUMB_REQS - 1) * sizeof(thumb_req[0][0]));
             thumb_req[i][THUMB_REQS - 1][0] = '\0';
@@ -389,7 +389,7 @@ static void video_thumbs(void)
                 msg("thumb %s: %s", path_base(video), e);
             pthread_mutex_unlock(&g_pmtx);
             pthread_mutex_lock(&g_tmtx);
-            if (thumb_to[i][0])                     /* сегмент переименован, пока снималась миниатюра */
+            if (thumb_to[i][0])                     /* the segment was renamed while the thumbnail was being taken */
                 video_thumb_move(video, thumb_to[i]);
             thumb_cur[i][0] = thumb_to[i][0] = '\0';
             pthread_mutex_unlock(&g_tmtx);
@@ -397,12 +397,12 @@ static void video_thumbs(void)
     }
 }
 
-/* Снимки с конвейеров из mask (бит 0 — основной, 1 — gun). files — JSON-массив путей. Возвращает число снимков. */
+/* Snapshots from the pipelines in mask (bit 0 — main, 1 — gun). files — JSON array of paths. Returns the number of snapshots. */
 static int photo_shoot(int mask, int quiet_missing, char *files, size_t flen, char *err, size_t elen)
 {
     char path[300], e[160];
     struct json j;
-    FILE *ff = fmemopen(files, flen, "w");      /* массив путей — в строку: она идёт и в ответ, и в лог */
+    FILE *ff = fmemopen(files, flen, "w");      /* array of paths into a string: it goes both into the reply and into the log */
     int ok = 0;
 
     files[0] = '\0';
@@ -441,12 +441,12 @@ static int photo_shoot(int mask, int quiet_missing, char *files, size_t flen, ch
     }
     if (ff)
         json_arr_end(&j);
-    if (!ff || (ferror(ff) | fclose(ff)))       /* не поместилось: пустой массив лучше обрезанного */
+    if (!ff || (ferror(ff) | fclose(ff)))       /* did not fit: an empty array is better than a truncated one */
         snprintf(files, flen, "[]");
     return ok;
 }
 
-/* Команда из /tmp/vrec.photo: "<id> main|gun|all". Ответ — /tmp/vrec.photo.json с тем же id. */
+/* Command from /tmp/vrec.photo: "<id> main|gun|all". Reply — /tmp/vrec.photo.json with the same id. */
 static void photo_command(void)
 {
     char line[64] = "", id[32] = "", src[16] = "", files[700], err[400];
@@ -468,7 +468,7 @@ static void photo_command(void)
     else if (!strcmp(src, "gun"))
         mask = 2;
     else if (!strcmp(src, "all"))
-        mask = npipes < 2 ? 1 : 3;                  /* gun выключен — all это основной */
+        mask = npipes < 2 ? 1 : 3;                  /* gun is off — all means main */
     if (mask & 2 && npipes < 2) {
         snprintf(err, sizeof(err), "gun is off (gun=0)");
         ok = 0;
@@ -487,25 +487,25 @@ static void photo_command(void)
         json_obj(&j, NULL);
         json_str_kv(&j, "id", id);
         json_bool(&j, "ok", ok);
-        fputs(files, json_raw(&j, "files"));        /* готовый массив путей из photo_shoot: он же идёт в лог */
+        fputs(files, json_raw(&j, "files"));        /* the ready array of paths from photo_shoot: it also goes to the log */
         json_str_kv(&j, "error", err);
         json_end(&j);
         fputc('\n', f);
         if (file_commit(f, PHOTO_RESULT ".tmp", PHOTO_RESULT))
             f = NULL;
     }
-    if (!f)                                         /* иначе API молча ждёт 10 с, а в логе — успешное фото */
+    if (!f)                                         /* otherwise the API silently waits 10 s, while the log shows a successful photo */
         msg("photo: cannot write reply %s (through .tmp): %s", PHOTO_RESULT, strerror(errno));
     status_write(NULL);
 }
 
-/* ---------- снимок по HTTP ----------
- * Запрос — файл SNAP_REQ (основной сенсор) или SNAP_REQ "_gun": строка "<id> [ширина [макс. возраст, мс]]".
- * Ответ — JPEG в <запрос>.jpg и затем <запрос>.json с тем же id ("ok", "file", "w", "h", "bytes", "age_ms",
- * "ms", "error"); файл запроса удаляется. Так делает GET /cgi-bin/api/snap и mjpeg. На карту ничего не пишется,
- * record=1 не нужен. Кадр кодируется не чаще раза в SNAP_AGE_DEF мс на сенсор (в запросе можно меньше, до
- * SNAP_AGE_MIN — для MJPEG): более частый запрос с той же шириной получает прошлый кадр. Поток фото смотрит
- * запросы раз в 50 мс. */
+/* ---------- snapshot over HTTP ----------
+ * The request is the file SNAP_REQ (main sensor) or SNAP_REQ "_gun": the line "<id> [width [max age, ms]]".
+ * The reply is a JPEG in <request>.jpg and then <request>.json with the same id ("ok", "file", "w", "h", "bytes", "age_ms",
+ * "ms", "error"); the request file is deleted. That is what GET /cgi-bin/api/snap and mjpeg do. Nothing is written to the SD card,
+ * record=1 is not needed. A frame is encoded no more often than once in SNAP_AGE_DEF ms per sensor (a request may ask for less, down to
+ * SNAP_AGE_MIN — for MJPEG): a more frequent request with the same width gets the previous frame. The photo thread checks
+ * for requests every 50 ms. */
 #define SNAP_REQ "/tmp/vrec.snap"
 #define SNAP_AGE_DEF 1000
 #define SNAP_AGE_MIN 150
@@ -515,7 +515,7 @@ static void snap_poll(void)
 {
     static const char *const req[2] = { SNAP_REQ, SNAP_REQ "_gun" };
     static struct {
-        double t;                       /* когда снят кадр в <запрос>.jpg, 0 — нет */
+        double t;                       /* when the frame in <request>.jpg was taken, 0 — none */
         int width, w, h;
         unsigned bytes;
     } last[2];
@@ -537,7 +537,7 @@ static void snap_poll(void)
         unlink(req[i]);
         snprintf(file, sizeof(file), "%s.jpg", req[i]);
         if (sscanf(line, "%31[A-Za-z0-9_.-] %d %d", id, &width, &age) < 1) {
-            id[0] = '\0';                           /* ответ с ошибкой и пустым id, а не молчание */
+            id[0] = '\0';                           /* a reply with an error and empty id rather than silence */
             snprintf(err, sizeof(err), "bad request, need \"<id> [width [max age, ms]]\"");
             if (msg_due(&err_log, 10))
                 msg("snap: bad request '%.*s' in %s", (int)strcspn(line, "\n"), line, req[i]);
@@ -564,7 +564,7 @@ static void snap_poll(void)
                     last[i].w = sn.w;
                     last[i].h = sn.h;
                     last[i].bytes = sn.bytes;
-                } else if (msg_due(&err_log, 10)) {         /* MJPEG спрашивает до 5 раз в секунду */
+                } else if (msg_due(&err_log, 10)) {         /* MJPEG asks up to 5 times a second */
                     msg("snap %s: %s", pipe_name(p), err);
                 }
             }
@@ -599,7 +599,7 @@ static void snap_poll(void)
             if (file_commit(f, tmp, path))
                 f = NULL;
         }
-        if (!f && msg_due(&wr_log, 10))             /* иначе API молча ждёт 4 с; MJPEG просит до 5 раз в секунду */
+        if (!f && msg_due(&wr_log, 10))             /* otherwise the API silently waits 4 s; MJPEG asks up to 5 times a second */
             msg("snap: cannot write reply %s (through .tmp): %s", path, strerror(errno));
     }
 }
@@ -610,7 +610,7 @@ static void snap_poll(void)
 #define TIMER_MASK 1
 #endif
 
-/* Поток фото: команды (SIGHUP) и таймер photo_interval. Снимок идёт ~0.1–0.3 с — потоки кодера H.264 не ждут. */
+/* Photo thread: commands (SIGHUP) and the photo_interval timer. A snapshot takes ~0.1–0.3 s — the H.264 encoder threads do not wait. */
 static void *photo_thread(void *arg)
 {
     double next = cfg.photo_interval ? now_sec() + cfg.photo_interval : 0, last_person[2] = { 0, 0 }, last_zone[2] = { 0, 0 };
@@ -628,15 +628,15 @@ static void *photo_thread(void *arg)
         if (g_person_photo) {
             int want = __sync_fetch_and_and(&g_person_photo, 0), mask = 0;
 
-            for (int i = 0; i < 2; i++)     /* у каждого сенсора свой интервал */
+            for (int i = 0; i < 2; i++)     /* each sensor has its own interval */
                 if (want & (1 << i) && now_sec() - last_person[i] >= EVENT_PHOTO_GAP)
                     mask |= 1 << i;
             if (mask && cfg.rec && !store_full()) {
                 int n = photo_shoot(mask, 1, files, sizeof(files), err, sizeof(err));
                 int gun_ok = n && strstr(files, "_gun.") != NULL;
 
-                /* Пауза до следующего фото — только у сенсора, с которого фото снято: неудача (мало памяти)
-                 * не должна оставить без фото следующее появление. */
+                /* The pause until the next photo applies only to the sensor the photo was taken from: a failure (low memory)
+                 * must not leave the next appearance without a photo. */
                 if (n - gun_ok > 0)
                     last_person[0] = now_sec();
                 if (gun_ok)
@@ -646,7 +646,7 @@ static void *photo_thread(void *arg)
                 status_write(NULL);
             }
         }
-        if (g_zone_photo) {                         /* каждый сенсор отдельно — путь фото идёт в его событие */
+        if (g_zone_photo) {                         /* each sensor separately — the photo path goes into its event */
             int want = __sync_fetch_and_and(&g_zone_photo, 0);
 
             for (int i = 0; i < 2; i++)
@@ -657,10 +657,10 @@ static void *photo_thread(void *arg)
 #endif
                     if (!photo_shoot(1 << i, 1, files, sizeof(files), err, sizeof(err)))
                         continue;
-                    last_zone[i] = now_sec();       /* пауза — только после снятого фото */
+                    last_zone[i] = now_sec();       /* pause only after a photo was taken */
                     msg("zone%s: photo %s", i ? " (gun)" : "", files);
 #if FEAT_MOTION
-                    if ((q = strchr(files, '"')) && strchr(q + 1, '"')) {   /* ["путь"] → путь */
+                    if ((q = strchr(files, '"')) && strchr(q + 1, '"')) {   /* ["path"] → path */
                         *strchr(q + 1, '"') = '\0';
                         zones_photo_done(i, q + 1);
                     }
@@ -672,7 +672,7 @@ static void *photo_thread(void *arg)
             next += cfg.photo_interval;
             if (next <= now_sec())
                 next = now_sec() + cfg.photo_interval;
-            if (!store_full()) {                    /* full_policy=stop: по таймеру молча не снимаем */
+            if (!store_full()) {                    /* full_policy=stop: silently do not shoot on the timer */
                 photo_shoot(TIMER_MASK, 1, files, sizeof(files), err, sizeof(err));
                 status_write(NULL);
             }
@@ -682,7 +682,7 @@ static void *photo_thread(void *arg)
     return NULL;
 }
 
-/* Поток фото. Запускается после конвейеров: и без record=1 — снимки по HTTP на карту не пишутся. */
+/* Photo thread. Started after the pipelines: also without record=1 — HTTP snapshots are not written to the SD card. */
 int photo_start(void)
 {
     if (pthread_create(&photo_th, NULL, photo_thread, NULL))
@@ -691,7 +691,7 @@ int photo_start(void)
     return 0;
 }
 
-void photo_stop(void)                   /* после g_stop: дождаться потока; повторный вызов безвреден */
+void photo_stop(void)                   /* after g_stop: wait for the thread; a repeated call is harmless */
 {
     if (photo_th_on) {
         pthread_join(photo_th, NULL);
@@ -699,8 +699,8 @@ void photo_stop(void)                   /* после g_stop: дождаться
     }
 }
 
-/* Кадр захвата кодер JPEG здесь не держит (hal_snap_get отвечает всегда), поэтому зависнуть нечему. У V851SE держал:
- * сторож остался в его копии, см. src/plat-pending/README.md. */
+/* The JPEG encoder does not hold a capture frame here (hal_snap_get always answers), so there is nothing to hang. On V851SE it did:
+ * the watchdog stayed in its copy, see src/plat-pending/README.md. */
 int photo_stuck(void)
 {
     return 0;
@@ -711,7 +711,7 @@ int photo_exit_claim(void)
     return 1;
 }
 
-/* Остановка конвейера на ходу (gun при нехватке памяти) — под этим замком: снимок с него мог идти прямо сейчас. */
+/* Stopping a pipeline on the fly (gun when memory is short) is under this lock: a snapshot from it could be running right now. */
 void photo_lock(void)
 {
     pthread_mutex_lock(&g_pmtx);

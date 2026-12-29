@@ -1,27 +1,27 @@
 /*
- * store.c — заполнение раздела записей (ROADMAP_SD 5.8): свободное место, квота, срок хранения, удаление.
+ * store.c — filling of the recording partition (ROADMAP_SD 5.8): free space, quota, retention period, deletion.
  *
- * Свои файлы:
- *   video/ГГГГММДД/ГГГГММДД_ччммсс[_суффикс].ts|.h264   по дням: vfat ищет имя (stat, open, unlink) перебором
- *                                             каталога, и в плоском с 3000 сегментов один пересчёт с stat каждого
- *                                             файла занимал ~30 с процессора. Записи из плоского video/ прежних
- *                                             версий переносятся в каталоги дней при старте (migrate_flat).
- *   photo/ГГГГММДД/ччммсс[_суффикс].jpg       по дням: в каталоге FAT32 не больше ~21 тыс. файлов с длинным
- *                                             именем, а фото по таймеру столько набирают за несколько дней
- *   thumb/video/ГГГГММДД/<имя сегмента>.jpg, thumb/photo/ГГГГММДД/<имя фото>   миниатюры (ROADMAP_SD 5.33): удаляются
- *                                             вместе с записью, в объём записей не входят (≈5 КБ на файл);
- *                                             оставшиеся без записи — раз в 10 мин (thumb_sweep)
- * Всё остальное (log/, чужие файлы) не трогаем и в объём записей не считаем.
+ * Own files:
+ *   video/YYYYMMDD/YYYYMMDD_HHMMSS[_suffix].ts|.h264   by days: vfat looks up a name (stat, open, unlink) by scanning
+ *                                             the directory, and in a flat one with 3000 segments one rescan with a stat of each
+ *                                             file took ~30 s of CPU. Recordings from the flat video/ of earlier
+ *                                             versions are moved into day directories at start (migrate_flat).
+ *   photo/YYYYMMDD/HHMMSS[_suffix].jpg        by days: a FAT32 directory holds no more than ~21 thousand files with long
+ *                                             names, and timer photos reach that in a few days
+ *   thumb/video/YYYYMMDD/<segment name>.jpg, thumb/photo/YYYYMMDD/<photo name>   thumbnails (ROADMAP_SD 5.33): deleted
+ *                                             together with the recording, not counted in the recordings size (≈5 KB per file);
+ *                                             those left without a recording — once in 10 min (thumb_sweep)
+ * Everything else (log/, foreign files) is not touched and not counted in the recordings size.
  *
- * Порядок удаления — по времени в имени, видео и фото вперемешку. Файлы с часами до NTP (1970...) идут первыми:
- * их настоящее время неизвестно. Срок хранения (keep_days) их не трогает, только порог и квота.
+ * Deletion order is by the time in the name, video and photos mixed. Files from before NTP set the clock (1970...) go first:
+ * their real time is unknown. The retention period (keep_days) does not touch them, only the threshold and quota.
  *
- * Свой поток: раз в 5 с statvfs, по сигналу (новый сегмент, ENOSPC) — сразу. Удаляет по одному файлу, без
- * блокировок записи: потоки кодера только сообщают о закрытых файлах (store_video_closed) и спрашивают
- * store_full(). Список видео в памяти (имя + размер, 36 байт на файл), фото — счётчики по дням и список
- * файлов одного, самого старого дня. Раз в 10 мин — пересчёт с карты (файлы могли удалить по SSH), при
- * остановленной записи (full_policy=stop) — раз в 30 с. Каталоги дней, mtime которых не менялся, при пересчёте
- * не читаются — их записи берутся из прежнего списка.
+ * Own thread: statvfs every 5 s, at once on a signal (new segment, ENOSPC). Deletes one file at a time, without
+ * blocking the recording: encoder threads only report closed files (store_video_closed) and ask
+ * store_full(). The video list is in memory (name + size, 36 bytes per file), photos — per-day counters and the list of
+ * files of one, the oldest day. Once in 10 min — a rescan from the SD card (files could have been deleted over SSH), with
+ * recording stopped (full_policy=stop) — every 30 s. Day directories whose mtime has not changed are not read during a rescan
+ * — their entries are taken from the previous list.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -41,8 +41,8 @@
 #define RESCAN_SEC 600
 #define RESCAN_FULL_SEC 30
 #define MB (1024LL * 1024)
-#define KEY_LEN 15                      /* ГГГГММДД_ччммсс */
-#define SANE_YEAR "2023"                /* имена раньше — записаны до NTP, время неизвестно */
+#define KEY_LEN 15                      /* YYYYMMDD_HHMMSS */
+#define SANE_YEAR "2023"                /* names earlier than this were written before NTP, time unknown */
 
 struct ent { char name[32]; uint32_t size; };
 struct day { char name[9]; uint32_t count; uint64_t bytes; time_t mtime; };
@@ -52,23 +52,23 @@ static pthread_t th;
 static int th_on;
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond;
-static int kicked, enospc, stopping;    /* под mtx */
+static int kicked, enospc, stopping;    /* under mtx */
 
-/* Под mtx: видео (по имени), дни фото (по имени), файлы, добавленные во время пересчёта. */
+/* Under mtx: video (by name), photo days (by name), files added during a rescan. */
 static struct ent *vids;
 static int nv, cv;
 static struct day *days;
 static int nd, cd;
 static struct ent pend[64];
 static int npend, scanning;
-static char dc_stale[9];                /* день, в который добавили фото: кэш этого дня перечитать */
+static char dc_stale[9];                /* day a photo was added to: re-read the cache of this day */
 
-/* Только поток store: файлы самого старого дня фото. */
+/* store thread only: files of the oldest photo day. */
 static struct ent *dc;
 static int ndc, cdc;
 static char dc_day[9];
 
-/* Для /tmp/vrec.json, под mtx. */
+/* For /tmp/vrec.json, under mtx. */
 static struct {
     uint64_t total, freeb, need, used;
     int nvid;
@@ -76,14 +76,14 @@ static struct {
     unsigned long deleted, errors;
     uint64_t deleted_bytes;
     char last[48], oldest[48], state[16];
-    int undated_v;                      /* записи без времени (имена до SANE_YEAR, сняты до установки часов) */
+    int undated_v;                      /* recordings without time (names before SANE_YEAR, taken before the clock was set) */
     unsigned long undated_p;
 } ss;
-static volatile int full, vfull;       /* full — не писать ничего, vfull — не писать видео */
-#define PHOTO_FLOOR (64 * MB)           /* full_policy=photo: фото пишутся, пока свободно не меньше */
-#define STORE_CMD "/tmp/vrec.store"     /* HTTP API: key=value — настройки на ходу, rescan=1 — пересчёт с карты */
+static volatile int full, vfull;       /* full — write nothing, vfull — do not write video */
+#define PHOTO_FLOOR (64 * MB)           /* full_policy=photo: photos are written while at least this much is free */
+#define STORE_CMD "/tmp/vrec.store"     /* HTTP API: key=value — on-the-fly settings, rescan=1 — rescan from the SD card */
 
-/* ---------- имена ---------- */
+/* ---------- names ---------- */
 
 static int digits(const char *s, int n)
 {
@@ -93,7 +93,7 @@ static int digits(const char *s, int n)
     return 1;
 }
 
-/* <prefix><[a-z0-9_]*><ext>, длина меньше 32 */
+/* <prefix><[a-z0-9_]*><ext>, length less than 32 */
 static int tail_ok(const char *s, const char *ext)
 {
     size_t l = strlen(s), le = strlen(ext);
@@ -138,19 +138,19 @@ static const char *base_name(const char *p)
     return s ? s + 1 : p;
 }
 
-/* Сегмент name (ГГГГММДД_…) лежит в каталоге своего дня: <video>/ГГГГММДД/<name> */
+/* Segment name (YYYYMMDD_…) lies in the directory of its day: <video>/YYYYMMDD/<name> */
 static void vid_path(const char *name, char *out, size_t len)
 {
     snprintf(out, len, "%s/%.8s/%s", sc.video, name, name);
 }
 
-/* Как его видит страница: video/ГГГГММДД/<name> */
+/* As the page sees it: video/YYYYMMDD/<name> */
 static void vid_shown(const char *name, char *out, size_t len)
 {
     snprintf(out, len, "video/%.8s/%s", name, name);
 }
 
-/* Миниатюра сегмента: <thumb>/video/ГГГГММДД/<имя без расширения>.jpg */
+/* Segment thumbnail: <thumb>/video/YYYYMMDD/<name without extension>.jpg */
 static void vid_thumb(const char *name, char *out, size_t len)
 {
     const char *dot = strrchr(name, '.');
@@ -158,7 +158,7 @@ static void vid_thumb(const char *name, char *out, size_t len)
     snprintf(out, len, "%s/video/%.8s/%.*s.jpg", sc.thumb, name, (int)(dot ? dot - name : (long)strlen(name)), name);
 }
 
-/* ---------- массивы ---------- */
+/* ---------- arrays ---------- */
 
 static int grow(void **arr, int *cap, int n, size_t sz)
 {
@@ -175,7 +175,7 @@ static int grow(void **arr, int *cap, int n, size_t sz)
     return 0;
 }
 
-/* Вставить или обновить размер (видео: файл закрыли ещё раз — тот же сегмент). Под mtx. */
+/* Insert or update the size (video: the file was closed once more — the same segment). Under mtx. */
 static void vids_put(const char *name, uint32_t size)
 {
     int lo = 0, hi = nv;
@@ -209,15 +209,15 @@ static uint32_t file_size(const char *path)
     return st.st_size > UINT32_MAX ? UINT32_MAX : (uint32_t)st.st_size;
 }
 
-/* ---------- пересчёт с карты (без mtx: читает каталоги долго) ---------- */
+/* ---------- rescan from the SD card (without mtx: reading directories takes long) ---------- */
 
-/* Каталоги дней видео с mtime на момент последнего чтения (только поток store). */
+/* Video day directories with the mtime at the time of the last read (store thread only). */
 static struct day *vdays;
 static int nvd, cvd;
 
-/* Видео по каталогам дней. Каталог, чей mtime не менялся с прошлого раза, не читается: его сегменты — из old
- * (копия прежнего vids, по имени), размеры там свежие — их обновляет store_video_closed. Пустой каталог дня
- * (последний сегмент удалили по SSH или через API) — убрать. */
+/* Video by day directories. A directory whose mtime has not changed since last time is not read: its segments are from old
+ * (a copy of the previous vids, by name), the sizes there are fresh — store_video_closed updates them. An empty day directory
+ * (the last segment was deleted over SSH or via the API) — remove. */
 static int scan_video(struct ent **out, const struct ent *old, int nold)
 {
     struct ent *a = NULL;
@@ -244,7 +244,7 @@ static int scan_video(struct ent **out, const struct ent *old, int nold)
             if (!strcmp(vdays[i].name, e->d_name) && vdays[i].mtime == st.st_mtime)
                 o = &vdays[i];
         if (o) {
-            for (int i = 0; i < nold; i++)          /* old — по имени, день — первые 8 символов */
+            for (int i = 0; i < nold; i++)          /* old — by name, day — the first 8 characters */
                 if (!strncmp(old[i].name, e->d_name, 8) && !grow((void **)&a, &c, n, sizeof(*a)))
                     a[n++] = old[i];
         } else {
@@ -264,7 +264,7 @@ static int scan_video(struct ent **out, const struct ent *old, int nold)
             if (dd)
                 closedir(dd);
         }
-        if (n == n0 && rmdir(path) == 0)            /* пустой (чужие файлы rmdir не даст удалить) */
+        if (n == n0 && rmdir(path) == 0)            /* empty (rmdir will not let foreign files be deleted) */
             continue;
         snprintf(nd2[m].name, sizeof(nd2[m].name), "%s", e->d_name);
         nd2[m++].mtime = st.st_mtime;
@@ -280,10 +280,10 @@ static int scan_video(struct ent **out, const struct ent *old, int nold)
     return n;
 }
 
-/* Плоский video/ прежних версий — по каталогам дней, с миниатюрами (thumb/video/<имя>.jpg → thumb/video/<день>/).
- * Один раз при старте, до первого пересчёта; запись уже идёт в каталоги дней, поэтому открытых файлов среди этих
- * нет. Сначала все имена, потом переименования: каталог не меняется под readdir. Каждое переименование ищет имя
- * в большом каталоге, 3000 сегментов — около минуты. */
+/* Flat video/ of earlier versions — into day directories, with thumbnails (thumb/video/<name>.jpg → thumb/video/<day>/).
+ * Once at start, before the first rescan; recording already goes into day directories, so there are no open files among
+ * these. All names first, then the renames: the directory does not change under readdir. Each rename looks up a name
+ * in a large directory, 3000 segments take about a minute. */
 struct names { char (*a)[32]; int n, c; };
 static int names_read(const char *dir, struct names *nm);
 
@@ -294,7 +294,7 @@ static void migrate_flat(void)
     unsigned long moved = 0, failed = 0, thumbs = 0;
     double t0 = now_sec();
 
-    for (int pass = 0; pass < 2; pass++) {          /* 0 — сегменты, 1 — их миниатюры */
+    for (int pass = 0; pass < 2; pass++) {          /* 0 — segments, 1 — their thumbnails */
         const char *dir = pass ? tdir : sc.video;
 
         if (pass) {
@@ -334,7 +334,7 @@ static void migrate_flat(void)
             sc.video, now_sec() - t0, failed ? ", some failed" : "");
 }
 
-/* Файлы одного дня фото: список (out != NULL) или только число и объём. */
+/* Files of one photo day: the list (out != NULL) or just the count and size. */
 static int scan_day(const char *day, struct ent **out, int *cap, uint64_t *bytes)
 {
     struct ent *a = out ? *out : NULL;
@@ -373,7 +373,7 @@ static int scan_day(const char *day, struct ent **out, int *cap, uint64_t *bytes
     return n;
 }
 
-/* Дни фото. Дни, каталог которых не менялся (mtime), не перечитываем. old — копия прежнего списка. */
+/* Photo days. Days whose directory has not changed (mtime) are not re-read. old — a copy of the previous list. */
 static int scan_days(struct day **out, const struct day *old, int nold)
 {
     struct day *a = NULL;
@@ -441,7 +441,7 @@ static void rescan(void)
     pthread_mutex_unlock(&mtx);
 
     if (!ovids)
-        nvd = 0;                                    /* копии нет — перечитать все дни */
+        nvd = 0;                                    /* no copy — re-read all days */
     n = scan_video(&nvids, ovids, nov);
     free(ovids);
     m = scan_days(&ndays, old, nold);
@@ -451,7 +451,7 @@ static void rescan(void)
     free(vids);
     vids = nvids;
     nv = cv = n;
-    for (int i = 0; i < npend; i++)                /* закрытые во время чтения каталога */
+    for (int i = 0; i < npend; i++)                /* closed while the directory was being read */
         vids_put(pend[i].name, pend[i].size);
     npend = 0;
     scanning = 0;
@@ -459,18 +459,18 @@ static void rescan(void)
     days = ndays;
     nd = cd = m;
     pthread_mutex_unlock(&mtx);
-    dc_day[0] = '\0';                               /* кэш дня перечитать */
+    dc_day[0] = '\0';                               /* re-read the day cache */
 }
 
-/* ---------- лишние миниатюры (ROADMAP_SD 5.33) ----------
- * Миниатюра без своей записи (запись удалили по SSH или на ПК) — удалить. Раз в RESCAN_SEC, после rescan, без mtx
- * на время чтения каталогов. Только readdir: stat на каждый файл в каталоге FAT с тысячами записей дорог.
- * Видео — по списку vids в памяти плюс файлы, которые сейчас пишутся (vrec_file_open). Фото — по каталогу дня;
- * день, у которого ни photo/<день>, ни thumb/photo/<день> не менялись с прошлого раза, не читается. */
+/* ---------- extra thumbnails (ROADMAP_SD 5.33) ----------
+ * A thumbnail without its recording (the recording was deleted over SSH or on a PC) — delete. Once in RESCAN_SEC, after rescan, without mtx
+ * while reading directories. readdir only: a stat of every file in a FAT directory with thousands of entries is expensive.
+ * Video — by the vids list in memory plus the files being written now (vrec_file_open). Photos — by the day directory;
+ * a day where neither photo/<day> nor thumb/photo/<day> has changed since last time is not read. */
 
 static int names_cmp(const void *a, const void *b) { return strcmp(a, b); }
 
-static int names_read(const char *dir, struct names *nm)    /* имена файлов каталога, по порядку; -1 — нет каталога */
+static int names_read(const char *dir, struct names *nm)    /* file names of a directory, in order; -1 — no directory */
 {
     struct dirent *e;
     DIR *d;
@@ -500,7 +500,7 @@ static time_t dir_mtime(const char *path)
     return stat(path, &st) ? 0 : st.st_mtime;
 }
 
-/* jpg — имя миниатюры: оставить .jpg и *.new моложе минуты (её как раз пишут), остальное — мусор. */
+/* jpg — thumbnail name: keep .jpg and *.new younger than a minute (it is being written right now), the rest is garbage. */
 static int thumb_junk(const char *dir, const char *n)
 {
     char path[400];
@@ -515,9 +515,9 @@ static int thumb_junk(const char *dir, const char *n)
     return 0;
 }
 
-/* Удалить dir/n, если файлу больше RESCAN_SEC: свежую миниатюру могли записать к сегменту, который только что
- * закрылся и ещё не попал в vids, или к фото, которого ещё не было при чтении каталога. */
-static int thumb_del(const char *dir, const char *n, unsigned long *del)     /* 1 — оставлен как свежий */
+/* Delete dir/n if the file is older than RESCAN_SEC: a fresh thumbnail could have been written for a segment that has just
+ * closed and is not in vids yet, or for a photo that did not exist yet when the directory was read. */
+static int thumb_del(const char *dir, const char *n, unsigned long *del)     /* 1 — kept as fresh */
 {
     char path[400];
     time_t t;
@@ -531,7 +531,7 @@ static int thumb_del(const char *dir, const char *n, unsigned long *del)     /* 
     return 0;
 }
 
-static struct { char day[9]; time_t pm, tm; } sw_days[64];   /* дни фото, проверенные в прошлый раз */
+static struct { char day[9]; time_t pm, tm; } sw_days[64];   /* photo days checked last time */
 static int sw_n;
 
 static void thumb_sweep(void)
@@ -544,7 +544,7 @@ static void thumb_sweep(void)
     if (!sc.thumb || !sc.thumb[0])
         return;
 
-    /* видео: thumb/video/<день>/<имя>.jpg ↔ video/<день>/<имя>.ts|.h264 */
+    /* video: thumb/video/<day>/<name>.jpg ↔ video/<day>/<name>.ts|.h264 */
     snprintf(dir, sizeof(dir), "%s/video", sc.thumb);
     if (names_read(dir, &th) == 0)
         for (int i = 0; i < th.n && nd2 < 256; i++)
@@ -579,10 +579,10 @@ static void thumb_sweep(void)
             if (!ok)
                 thumb_del(dir, n, &del);
         }
-        rmdir(dir);                                     /* пустой — убрать */
+        rmdir(dir);                                     /* empty — remove */
     }
 
-    /* фото: thumb/photo/<день>/<имя> ↔ photo/<день>/<имя> */
+    /* photo: thumb/photo/<day>/<name> ↔ photo/<day>/<name> */
     nd2 = 0;
     snprintf(dir, sizeof(dir), "%s/photo", sc.thumb);
     if (names_read(dir, &th) == 0)
@@ -601,33 +601,33 @@ static void thumb_sweep(void)
         for (c = 0; c < sw_n && strcmp(sw_days[c].day, days[d]); c++)
             ;
         if (c < sw_n && pm && sw_days[c].pm == pm && sw_days[c].tm == tm)
-            continue;                                   /* с прошлого раза не менялись */
+            continue;                                   /* not changed since last time */
         if (names_read(dir, &th))
             continue;
         if (names_read(pdir, &rec))
-            rec.n = 0;                                  /* дня фото нет: все его миниатюры лишние */
+            rec.n = 0;                                  /* there is no photo day: all its thumbnails are extra */
         for (int i = 0; i < th.n; i++)
             if (!names_has(&rec, th.a[i]) && (!strstr(th.a[i], ".new") || thumb_junk(dir, th.a[i])))
                 young |= thumb_del(dir, th.a[i], &del);
-        if (rmdir(dir) == 0)                            /* пустой — убрать */
+        if (rmdir(dir) == 0)                            /* empty — remove */
             continue;
-        if (young)                                      /* свежую лишнюю — в следующий раз, день не запоминать */
+        if (young)                                      /* a fresh extra one — next time, do not remember the day */
             continue;
         if (c == sw_n && sw_n < (int)(sizeof(sw_days) / sizeof(sw_days[0])))
             sw_n++;
         if (c < sw_n) {
             snprintf(sw_days[c].day, sizeof(sw_days[c].day), "%s", days[d]);
             sw_days[c].pm = pm;
-            sw_days[c].tm = dir_mtime(dir);             /* после своих удалений */
+            sw_days[c].tm = dir_mtime(dir);             /* after own deletions */
         }
     }
     if (del)
         msg("store: deleted %lu thumbnails without recordings", del);
 }
 
-/* ---------- удаление ---------- */
+/* ---------- deletion ---------- */
 
-static void used_count(void)                        /* под mtx */
+static void used_count(void)                        /* under mtx */
 {
     uint64_t u = 0;
     unsigned long np = 0;
@@ -643,7 +643,7 @@ static void used_count(void)                        /* под mtx */
     ss.nphoto = np;
 }
 
-/* Кэш файлов дня day (только поток store). */
+/* Cache of files of day day (store thread only). */
 static void dc_load(const char *day)
 {
     uint64_t bytes;
@@ -661,20 +661,20 @@ static void dc_load(const char *day)
 }
 
 struct cand {
-    int photo;                          /* 0 — видео, 1 — фото */
+    int photo;                          /* 0 — video, 1 — photo */
     char name[32], day[9];
     uint32_t size;
     char key[KEY_LEN + 1];
 };
 
-/* Самый старый свой файл с временем в имени >= min_key ("" — любой). Открытые на запись пропускаем. */
+/* The oldest own file with a time in the name >= min_key ("" — any). Those open for writing are skipped. */
 static int oldest(const char *min_key, struct cand *c)
 {
     struct cand v = { 0 }, p = { 0 };
     int have_v = 0, have_p = 0, i = 0;
     char path[400];
 
-    for (;;) {                                      /* видео: первое не открытое */
+    for (;;) {                                      /* video: the first one not open */
         pthread_mutex_lock(&mtx);
         while (i < nv && strncmp(vids[i].name, min_key, strlen(min_key)) < 0)
             i++;
@@ -695,7 +695,7 @@ static int oldest(const char *min_key, struct cand *c)
         i++;
     }
 
-    for (;;) {                                      /* фото: первый день с файлами, первый файл в нём */
+    for (;;) {                                      /* photo: the first day with files, the first file in it */
         char day[9] = "";
         int d;
 
@@ -718,7 +718,7 @@ static int oldest(const char *min_key, struct cand *c)
             snprintf(p.key, sizeof(p.key), "%s_%.6s", day, p.name);
             break;
         }
-        /* Своих файлов в дне нет: убрать каталог (если пуст) и день из списка. */
+        /* No own files in the day: remove the directory (if empty) and the day from the list. */
         snprintf(path, sizeof(path), "%s/%s", sc.photo, day);
         rmdir(path);
         pthread_mutex_lock(&mtx);
@@ -732,14 +732,14 @@ static int oldest(const char *min_key, struct cand *c)
     }
 
     if (have_p && strlen(min_key) > 8 && strcmp(p.key, min_key) < 0)
-        have_p = 0;                                 /* min_key с точностью до секунды */
+        have_p = 0;                                 /* min_key to the second */
     if (!have_v && !have_p)
         return 0;
     *c = have_v && (!have_p || strcmp(v.key, p.key) <= 0) ? v : p;
     return 1;
 }
 
-static unsigned b_vid, b_photo;                     /* за один проход: сколько удалено */
+static unsigned b_vid, b_photo;                     /* in one pass: how many were deleted */
 static uint64_t b_bytes;
 static char b_firstp[48], b_lastp[48];
 
@@ -761,7 +761,7 @@ static int remove_cand(const struct cand *c, const char *why)
         pthread_mutex_unlock(&mtx);
         return -1;
     }
-    if (sc.thumb && sc.thumb[0]) {                  /* миниатюра: ошибки не считаем, её может и не быть */
+    if (sc.thumb && sc.thumb[0]) {                  /* thumbnail: errors are not counted, it may not exist */
         if (c->photo) {
             snprintf(path, sizeof(path), "%s/photo/%s/%s", sc.thumb, c->day, c->name);
         } else {
@@ -776,7 +776,7 @@ static int remove_cand(const struct cand *c, const char *why)
                 if (days[d].count)
                     days[d].count--;
                 days[d].bytes = days[d].bytes > c->size ? days[d].bytes - c->size : 0;
-                if (!days[d].count) {               /* день кончился: каталог убрать, если в нём нет чужих файлов */
+                if (!days[d].count) {               /* the day is over: remove the directory if there are no foreign files in it */
                     snprintf(path, sizeof(path), "%s/%s", sc.photo, c->day);
                     rmdir(path);
                     if (sc.thumb && sc.thumb[0]) {
@@ -793,7 +793,7 @@ static int remove_cand(const struct cand *c, const char *why)
             if (!strcmp(vids[i].name, c->name)) {
                 memmove(vids + i, vids + i + 1, (nv - i - 1) * sizeof(*vids));
                 nv--;
-                /* последний сегмент дня: каталоги дня убрать (с чужими файлами rmdir не удалит) */
+                /* last segment of the day: remove the day directories (rmdir will not delete them with foreign files) */
                 if (!(i > 0 && !strncmp(vids[i - 1].name, c->name, 8)) &&
                     !(i < nv && !strncmp(vids[i].name, c->name, 8))) {
                     snprintf(path, sizeof(path), "%s/%.8s", sc.video, c->name);
@@ -866,12 +866,12 @@ static const char *policy_name(int p)
     return p == POLICY_ALL ? "all" : p == POLICY_STOP ? "stop" : p == POLICY_PHOTO ? "photo" : "oldest";
 }
 
-/* Один проход: срок хранения, затем порог (свободное место и квота) по политике. */
+/* One pass: retention period, then the threshold (free space and quota) according to the policy. */
 static void check(int was_enospc)
 {
     static double nothing_left_t;
     uint64_t total, freeb, need, lim = (uint64_t)sc.max_rec_mb * MB, res = sc.reserve;
-    uint64_t lres = res < lim / 2 ? res : lim / 2;  /* запас под квоту: не больше половины предела */
+    uint64_t lres = res < lim / 2 ? res : lim / 2;  /* margin under the quota: no more than half of the limit */
     struct cand c;
     int over;
 
@@ -883,7 +883,7 @@ static void check(int was_enospc)
     if (total / 100 * sc.min_free_pct > need)
         need = total / 100 * sc.min_free_pct;
 
-    if (sc.keep_days && time(NULL) > 1700000000) {  /* часы выставлены */
+    if (sc.keep_days && time(NULL) > 1700000000) {  /* the clock is set */
         time_t t = time(NULL) - (time_t)sc.keep_days * 86400;
         char cut[KEY_LEN + 1];
         struct tm tm;
@@ -949,7 +949,7 @@ static void check(int was_enospc)
     ss.freeb = freeb;
     ss.need = need;
     used_count();
-    /* Самая старая — среди записей со временем: файлы 1970... (до установки часов) идут отдельно, undated_*. */
+    /* The oldest is among recordings with a time: 1970... files (from before the clock was set) go separately, undated_*. */
     ss.oldest[0] = '\0';
     ss.undated_v = 0;
     ss.undated_p = 0;
@@ -972,9 +972,9 @@ static void check(int was_enospc)
     pthread_mutex_unlock(&mtx);
 }
 
-/* ---------- настройки на ходу (HTTP API) ----------
- * /tmp/vrec.store: строки key=value — min_free_mb, min_free_pct, max_rec_mb, keep_days, full_policy (vrec.conf уже
- * записан API), rescan=1 — пересчитать с карты (API удалил записи). Смотрим на каждом проходе (раз в CHECK_SEC). */
+/* ---------- on-the-fly settings (HTTP API) ----------
+ * /tmp/vrec.store: key=value lines — min_free_mb, min_free_pct, max_rec_mb, keep_days, full_policy (vrec.conf is already
+ * written by the API), rescan=1 — rescan from the SD card (the API deleted recordings). Checked on every pass (once in CHECK_SEC). */
 static int store_cmd(void)
 {
     char line[128], *v;
@@ -1043,7 +1043,7 @@ static void *store_thread(void *arg)
         pthread_mutex_unlock(&mtx);
         if (stopping)
             break;
-        /* При full_policy=stop место освобождают снаружи (руками, по SSH): тогда пересчёт чаще. */
+        /* With full_policy=stop space is freed from outside (by hand, over SSH): then rescans are more frequent. */
         if (store_cmd() == 2) {
             rescan();
             thumb_sweep();
@@ -1052,7 +1052,7 @@ static void *store_thread(void *arg)
             int sweep = now_sec() - last_sweep >= RESCAN_SEC;
 
             rescan();
-            if (sweep) {                                /* при stop пересчёт чаще, миниатюры — как обычно */
+            if (sweep) {                                /* with stop rescans are more frequent, thumbnails as usual */
                 thumb_sweep();
                 last_sweep = now_sec();
             }
@@ -1063,7 +1063,7 @@ static void *store_thread(void *arg)
     return NULL;
 }
 
-/* ---------- снаружи ---------- */
+/* ---------- from outside ---------- */
 
 int store_start(const struct store_cfg *c)
 {
@@ -1135,7 +1135,7 @@ void store_video_closed(const char *path)
     pthread_mutex_unlock(&mtx);
 }
 
-/* path — <photo>/<ГГГГММДД>/<имя>.jpg */
+/* path — <photo>/<YYYYMMDD>/<name>.jpg */
 void store_photo_saved(const char *path)
 {
     const char *n = base_name(path);
@@ -1166,14 +1166,14 @@ void store_photo_saved(const char *path)
     if (d >= 0) {
         days[d].count++;
         days[d].bytes += sz;
-        days[d].mtime = 0;                          /* при пересчёте перечитать этот день */
+        days[d].mtime = 0;                          /* re-read this day at the next rescan */
     }
     snprintf(dc_stale, sizeof(dc_stale), "%s", day);
     used_count();
     pthread_mutex_unlock(&mtx);
 }
 
-/* Фото from переименовано в to (часы выставлены): из дня from вычесть, к дню to прибавить. */
+/* Photo from renamed to to (clock set): subtract from day from, add to day to. */
 void store_photo_renamed(const char *from, const char *to)
 {
     const char *n = base_name(from);
@@ -1184,7 +1184,7 @@ void store_photo_renamed(const char *from, const char *to)
     pthread_mutex_lock(&mtx);
     for (int d = 0; d < nd; d++)
         if (!strncmp(days[d].name, n - 9, 8) && days[d].count) {
-            days[d].count--;                        /* пустой день из списка уберёт пересчёт */
+            days[d].count--;                        /* the rescan will remove an empty day from the list */
             days[d].bytes = days[d].bytes > sz ? days[d].bytes - sz : 0;
             days[d].mtime = 0;
             break;

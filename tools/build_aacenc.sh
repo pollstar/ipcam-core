@@ -1,16 +1,16 @@
 #!/bin/sh
-# vo-aacenc — кодер AAC-LC для src/core/audio.c: статическая .a и заголовки. Нужен, только если у платы
-# FEAT_AUDIO=1. Целочисленный, но флаги (float ABI) всё равно берём от vrec: иначе не слинкуется.
+# vo-aacenc — AAC-LC encoder for src/core/audio.c: a static .a and headers. Needed only if the board has
+# FEAT_AUDIO=1. Fixed-point, but the flags (float ABI) are still taken from vrec: otherwise it will not link.
 #
-#   CROSS=<префикс> DL=<каталог архивов> DEST=<куда положить> OPT=<флаги> tools/build_aacenc.sh
+#   CROSS=<prefix> DL=<archive directory> DEST=<where to put> OPT=<flags> tools/build_aacenc.sh
 #
-# Переменные — как у tools/build_live555.sh. $DEST/cppflags — ключи для компиляции audio.c (@$DEST/cppflags).
+# Variables are as in tools/build_live555.sh. $DEST/cppflags — options for compiling audio.c (@$DEST/cppflags).
 #
-# Исходник (лицензия Apache 2.0):
-#   https://github.com/mstorsjo/vo-aacenc/archive/refs/tags/v0.1.3.tar.gz   (сохранить как vo-aacenc-0.1.3.tar.gz)
-# Берётся вариант на Си, без ассемблера ARMv5/NEON. autotools не нужны.
+# Source (Apache 2.0 licence):
+#   https://github.com/mstorsjo/vo-aacenc/archive/refs/tags/v0.1.3.tar.gz   (save as vo-aacenc-0.1.3.tar.gz)
+# The C variant is used, without ARMv5/NEON assembly. autotools are not needed.
 #
-# Запускать там, где тулчейн платы уже в PATH: контейнер поднимает обёртка проекта платы.
+# Run where the board toolchain is already in PATH: the board project's wrapper brings up the container.
 set -eu
 
 AAC=vo-aacenc-0.1.3
@@ -30,7 +30,7 @@ mkdir -p "$DEST/src/o" "$DEST/lib" "$DEST/include/vo-aacenc"
 tar -xzf "$DL/$AAC.tar.gz" -C "$DEST/src"
 S=$DEST/src/$AAC
 
-# -w: предупреждения чужого кода; -O2 поверх OPT: кодер работает постоянно, а мал.
+# -w: third-party code warnings; -O2 on top of OPT: the encoder runs constantly and is small.
 for f in "$S"/common/cmnMemory.c "$S"/aacenc/basic_op/*.c "$S"/aacenc/src/*.c; do
     "${CROSS}gcc" $OPT -O2 -w -I"$S/aacenc/inc" -I"$S/aacenc/basic_op" -I"$S/common/include" \
         -c "$f" -o "$DEST/src/o/$(basename "$f" .c).o"

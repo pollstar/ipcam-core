@@ -1,6 +1,6 @@
 /*
- * json.c — запись JSON (ROADMAP_SD 5.46): объекты, массивы и пары «ключ-значение» в FILE, запятые расставляются
- * сами. Дерева в памяти нет — всё сразу печатается. Ключи — литералы из кода, не экранируются.
+ * json.c — JSON writing (ROADMAP_SD 5.46): objects, arrays and key-value pairs into a FILE, commas are placed
+ * automatically. There is no tree in memory — everything is printed at once. Keys are literals from the code, not escaped.
  *
  *   struct json j;
  *   json_open(&j, f);
@@ -11,15 +11,15 @@
  *   json_end(&j);                         }
  *   json_end(&j);                       }
  *
- * В массиве ключ — NULL. Модуль, который ещё печатает свой объект сам (xxx_json(FILE *)), вставляется через
- * json_raw(): она ставит запятую и ключ и отдаёт FILE для значения.
+ * In an array the key is NULL. A module that still prints its own object itself (xxx_json(FILE *)) is inserted via
+ * json_raw(): it puts the comma and key and returns the FILE for the value.
  */
 #include <math.h>
 #include <stdio.h>
 
 #include "core/ipcam.h"
 
-/* Строка в кавычках: кавычка и обратная косая — с обратной косой, управляющие символы — \\u00XX. */
+/* Quoted string: quote and backslash get a backslash, control characters become \\u00XX. */
 void json_str(FILE *f, const char *s)
 {
     fputc('"', f);
@@ -42,7 +42,7 @@ void json_open(struct json *j, FILE *f)
     j->comma = 0;
 }
 
-/* Запятая перед не первым значением уровня и ключ. */
+/* Comma before a non-first value of a level, and the key. */
 FILE *json_raw(struct json *j, const char *key)
 {
     if (j->comma & (1u << j->depth))
@@ -56,8 +56,8 @@ FILE *json_raw(struct json *j, const char *key)
 static void json_down(struct json *j, const char *key, int c)
 {
     fputc(c, json_raw(j, key));
-    if (j->depth >= JSON_DEPTH_MAX)     /* глубже не бывает; если будет — лишние уровни делят бит предельного: */
-        j->over++;                      /* открытый уровень всегда пуст, а у закрытого родителя значение уже есть */
+    if (j->depth >= JSON_DEPTH_MAX)     /* never happens deeper; if it does, the extra levels share the bit of the last one: */
+        j->over++;                      /* an open level is always empty, and a closed parent already has a value */
     else
         j->depth++;
     j->comma &= ~(1u << j->depth);
@@ -70,7 +70,7 @@ static void json_up(struct json *j, int c)
 {
     if (j->over) {
         j->over--;
-        j->comma |= 1u << j->depth;     /* вернулись к родителю на том же бите: закрытый уровень — его значение */
+        j->comma |= 1u << j->depth;     /* back to the parent on the same bit: the closed level is its value */
     } else if (j->depth > 0) {
         j->depth--;
     }
@@ -88,7 +88,7 @@ void json_num(struct json *j, const char *key, double v, int prec)
     if (isfinite(v))
         fprintf(json_raw(j, key), "%.*f", prec, v);
     else
-        fputs("null", json_raw(j, key));    /* nan и inf — не JSON: весь файл перестал бы разбираться */
+        fputs("null", json_raw(j, key));    /* nan and inf are not JSON: the whole file would stop parsing */
 }
 
 void json_bool(struct json *j, const char *key, int v) { fputs(v ? "true" : "false", json_raw(j, key)); }

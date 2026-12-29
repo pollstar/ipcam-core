@@ -1,27 +1,27 @@
-# custom/lib/json.sh — запись и разбор JSON в скриптах (ROADMAP_SD 5.46). Подключается, не запускается:
-#   if [ -r $CUSTOM/lib/json.sh ]; then . $CUSTOM/lib/json.sh; else <заглушка или ошибка>; fi
-# Проверка файла — чтобы скрипт сети на карте без lib/ не оборвался на «.» (ash при этом выходит).
-#   js <строка>    JSON-строка в кавычках: \ и " экранируются, перевод строки → \n, табуляция → \t, остальные
-#                  управляющие символы убираются
-#   jsn <строка>   то же, пустая строка → null
-# Один awk на вызов, если в строке есть что экранировать (иначе без процессов): mqtt.sh зовёт js на каждую
-# сущность discovery.
+# custom/lib/json.sh — writing and parsing JSON in scripts (ROADMAP_SD 5.46). Sourced, not executed:
+#   if [ -r $CUSTOM/lib/json.sh ]; then . $CUSTOM/lib/json.sh; else <stub or error>; fi
+# The file check is so that the network script on an SD card without lib/ does not abort at "." (ash exits on that).
+#   js <string>    quoted JSON string: \ and " are escaped, newline → \n, tab → \t, other
+#                  control characters are removed
+#   jsn <string>   same, empty string → null
+# One awk per call if the string has something to escape (otherwise no processes): mqtt.sh calls js for every
+# discovery entity.
 #
-# Разбор — jsonfilter из OpenWrt с правками tools/jsonfilter-patches (сборка tools/build_jsonfilter.sh, custom/bin):
-#   jf -e '@.zoom.target'             значение: строка — без кавычек, объект и массив — как в источнике, без пробелов;
-#                                     читает stdin или -i <файл>; нет ключа или значение null — пусто
-#   jf -e 'T=@.a' -e 'S=@.b'          "export T=5; export S='text'; " для eval; перед eval переменные обнулять — для
-#                                     ключа, которого нет, присваивания не будет. Переменные уходят в окружение
-#                                     дочерних процессов: давать им имена, которых там никто не ждёт
-#   jf -e 'L=@.events[*].zone'        все совпадения одним списком: L=2\ 2\ 1; булево — 1 или 0
-#   jfv -e 'T=@.a' -e 'N=@.b'         то же без слова export. Только для чисел: sed не отличает "; export " между
-#                                     присваиваниями от такого же текста внутри строки
-#   jf -j ...                         каждое значение — текст JSON: строка в кавычках, null — словом null, а не
-#                                     пустотой (проверки на пустоту с -j не годятся)
-# Нет утилиты — jf молчит, разборы дают пусто; кому это важно, проверяет [ -x $JF ] сам (api отвечает 500).
+# Parsing is jsonfilter from OpenWrt with the patches in tools/jsonfilter-patches (built by tools/build_jsonfilter.sh, custom/bin):
+#   jf -e '@.zoom.target'             value: a string without quotes, an object or array as in the source, without spaces;
+#                                     reads stdin or -i <file>; missing key or null value — empty
+#   jf -e 'T=@.a' -e 'S=@.b'          "export T=5; export S='text'; " for eval; reset the variables before eval — for
+#                                     a missing key there will be no assignment. The variables go into the environment
+#                                     of child processes: give them names that nobody there expects
+#   jf -e 'L=@.events[*].zone'        all matches as one list: L=2\ 2\ 1; a boolean is 1 or 0
+#   jfv -e 'T=@.a' -e 'N=@.b'         same without the word export. Only for numbers: sed cannot tell "; export " between
+#                                     assignments from the same text inside a string
+#   jf -j ...                         each value is JSON text: a string in quotes, null as the word null, not as
+#                                     emptiness (emptiness checks are no good with -j)
+# Without the utility jf is silent and parses yield nothing; whoever cares checks [ -x $JF ] on their own (api answers 500).
 
 js() {
-    case "$1" in            # без кавычек, \ и управляющих символов — как есть, без awk (api зовёт js часто)
+    case "$1" in            # strings without quotes, \ and control characters go as is, without awk (api calls js often)
     *[[:cntrl:]\"\\]*) ;;
     *) printf '"%s"' "$1"; return ;;
     esac
@@ -33,18 +33,18 @@ js() {
 
 jsn() { [ -n "$1" ] && js "$1" || echo null; }
 
-# Путь к jsonfilter: подключающий скрипт может задать JF или CUSTOM заранее (api так и делает),
-# иначе вычисляем по месту самого json.sh — он лежит в <CUSTOM>/lib/. Зашивать нельзя:
-# носитель монтируется по-разному (V851SE — /media/custom, ST426 — /mnt/sdcard/custom).
+# Path to jsonfilter: the sourcing script may set JF or CUSTOM in advance (api does that),
+# otherwise it is derived from the location of json.sh itself — it lives in <CUSTOM>/lib/. It must not be hardcoded:
+# the medium is mounted differently (V851SE — /media/custom, ST426 — /mnt/sdcard/custom).
 if [ -z "${JF:-}" ]; then
     if [ -n "${CUSTOM:-}" ]; then
         JF=$CUSTOM/bin/jsonfilter
     else
-        # $0 — скрипт, который нас подключил, поэтому идём от пути этого файла, если шелл его
-        # знает ($BASH_SOURCE нет в ash), иначе от $0 на уровень вверх из lib/.
+        # $0 is the script that sourced us, so we go from the path of this file if the shell
+        # knows it (ash has no $BASH_SOURCE), otherwise from $0 one level up from lib/.
         case "$0" in */*) _jd=${0%/*} ;; *) _jd=. ;; esac
         JF=$(cd "$_jd/.." 2>/dev/null && pwd)/bin/jsonfilter
-        [ -x "$JF" ] || JF=/media/custom/bin/jsonfilter   # как было: совместимость с V851SE
+        [ -x "$JF" ] || JF=/media/custom/bin/jsonfilter   # as before: compatibility with V851SE
     fi
 fi
 jf() { $JF -q "$@" 2>/dev/null; }

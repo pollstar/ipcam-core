@@ -1,5 +1,5 @@
-# cgi-bin/api: onvif, mqtt, wifi, wifi/scan, eth. Подключается из api (use net), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: onvif, mqtt, wifi, wifi/scan, eth. Sourced from api (use net), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
 # ---------- ONVIF (ROADMAP_SD 5.38, custom/onvif.sh) ----------
 
@@ -18,7 +18,7 @@ do_onvif() {
     if v=$(param port); then
         case "$v" in ''|*[!0-9]*|0*|??????*) fail 400 "port must be 1..65535" ;; esac
         [ "$v" -le 65535 ] || fail 400 "port must be 1..65535"
-        # занятые порты: страница (HTTP, HTTPS), SSH, telnet, RTSP
+        # taken ports: page (HTTP, HTTPS), SSH, telnet, RTSP
         busy="22 23 $(tr -d '\r' < $NETCONF 2>/dev/null | sed -n 's/^HTTPS\{0,1\}_PORT=\([0-9]*\).*/\1/p' | tr '\n' ' ')"
         busy="$busy $(tr -d '\r' < $CONF 2>/dev/null | sed -n 's/^rtsp_port=\([0-9]*\)$/\1/p')"
         grep -q '^HTTP_PORT=' $NETCONF 2>/dev/null || busy="$busy 80"
@@ -33,7 +33,7 @@ do_onvif() {
         echo "ONVIF_USER=$(sq "$v")" >> $TMP.new
     fi
     if v=$(param pass); then
-        # UsernameToken: хеш от nonce + время + пароль, у сервера на всё 128 байт — пароль до 48
+        # UsernameToken: hash of nonce + time + password, the server has 128 bytes for all of it — password up to 48
         case "$v" in *[!A-Za-z0-9_.,:\;@%+=/!?*^~-]*) fail 400 "pass: letters, digits and _ . , : ; @ % + = / ! ? * ^ ~ - only" ;; esac
         [ "$(blen "$v")" -le 48 ] || fail 400 "pass is longer than 48 characters"
         echo "ONVIF_PASS=$(sq "$v")" >> $TMP.new
@@ -45,7 +45,7 @@ do_onvif() {
     [ -s $TMP.new ] || fail 400 "need on=0|1, port=, user=, pass= or events=0|1"
     lock
     netconf_write $TMP.new /tmp/onvif.net.conf.bak
-    rm -f /tmp/onvif.net.conf.bak           # отката нет: связь со страницей от ONVIF не зависит
+    rm -f /tmp/onvif.net.conf.bak           # no rollback: the connection to the page does not depend on ONVIF
     sh $ONVIFSH restart < /dev/null > /dev/null 2>&1 9>&- ||
         fail 500 "onvif.sh restart failed, see syslog (tag onvif)" "\"onvif\":$(sh $ONVIFSH status)"
     reply 200 "{\"ok\":true,\"onvif\":$(sh $ONVIFSH status)}"
@@ -94,10 +94,10 @@ do_mqtt() {
     [ -s $TMP.new ] || fail 400 "need on=0|1, host=, port=, user=, pass=, prefix= or ha=0|1"
     lock
     netconf_write $TMP.new /tmp/mqtt.net.conf.bak
-    rm -f /tmp/mqtt.net.conf.bak            # отката нет: связь со страницей от MQTT не зависит
+    rm -f /tmp/mqtt.net.conf.bak            # no rollback: the connection to the page does not depend on MQTT
     sh $MQTTSH restart < /dev/null > /dev/null 2>&1 9>&- ||
         fail 500 "mqtt.sh restart failed, see syslog (tag mqtt)" "\"mqtt\":$(sh $MQTTSH status)"
-    # подключение идёт в фоне: подождать его или ошибку, не дольше 5 с
+    # the connection goes in the background: wait for it or an error, no longer than 5 s
     i=0
     while [ $i -lt 10 ]; do
         st=$(sh $MQTTSH status)
@@ -114,15 +114,15 @@ valid_ip() {    # valid_ip <a.b.c.d>
     echo "$1" | awk -F. 'NF != 4 || $0 !~ /^[0-9.]+$/ { exit 1 } { for (i = 1; i <= 4; i++) if ($i == "" || $i > 255) exit 1 }'
 }
 
-valid_mask() {  # непрерывная маска 255.255.255.0 и т. п.
+valid_mask() {  # contiguous mask 255.255.255.0 and the like
     valid_ip "$1" || return 1
     echo "$1" | awk -F. '{ m = (($1 * 256 + $2) * 256 + $3) * 256 + $4; inv = 4294967295 - m
                            exit (m == 0 || and(inv, inv + 1) != 0) }'
 }
 
-blen() { printf '%s' "$1" | wc -c; }   # длина в байтах (SSID — до 32 байт, кириллица по 2)
+blen() { printf '%s' "$1" | wc -c; }   # length in bytes (SSID — up to 32 bytes, Cyrillic takes 2 each)
 
-sq() {          # значение в одинарных кавычках для shell-файла
+sq() {          # value in single quotes for a shell file
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
@@ -132,9 +132,9 @@ do_wifi() {
     fi
     need POST
     read_params
-    # Откат одного применения вернул бы весь net.conf — поэтому по одному.
+    # Rolling back a single apply would restore the whole net.conf — hence one at a time.
     grep -q '"pending"' /tmp/eth/apply 2>/dev/null && fail 409 "wired network settings are waiting for confirmation"
-    # Текущие WIFI_* из net.conf; параметры запроса меняют только то, что передано.
+    # Current WIFI_* from net.conf; request parameters change only what is passed.
     { [ -f $NETCONF ] && tr -d '\r' < $NETCONF; } > $TMP.cur
     (
         WIFI_MODE=off WIFI_BACKUP=1 WIFI_WAIT=30 WIFI_IPMODE=dhcp WIFI_NETMASK=255.255.255.0 WIFI_AP_CHANNEL=6 WIFI_AP_IP=192.168.4.1
@@ -149,7 +149,7 @@ do_wifi() {
               ap_ssid:AP_SSID ap_pass:AP_PASS ap_channel:AP_CHANNEL ap_ip:AP_IP; do
         v=$(param ${kv%%:*}) && eval "WIFI_${kv#*:}=\$v"
     done
-    # Сети: ssidN/pskN, N = 1..3. Новая сеть без pskN — ошибка; ssidN= пусто — убрать сеть.
+    # Networks: ssidN/pskN, N = 1..3. A new network without pskN is an error; empty ssidN= — remove the network.
     for i in 1 2 3; do
         [ $i = 1 ] && n= || n=$i
         eval "os=\$WIFI_SSID$n"
@@ -170,7 +170,7 @@ do_wifi() {
                || fail 400 "psk$i: 64 hex digits or password of 8..63 characters" ;;
         esac
     done
-    # Пустые места сдвинуть вверх: сеть 1 — самая главная.
+    # Shift empty slots up: network 1 is the most important.
     if [ -z "$WIFI_SSID" ] && [ -n "$WIFI_SSID2$WIFI_SSID3" ]; then
         if [ -n "$WIFI_SSID2" ]; then
             WIFI_SSID=$WIFI_SSID2 WIFI_PSK=$WIFI_PSK2 WIFI_SSID2=$WIFI_SSID3 WIFI_PSK2=$WIFI_PSK3 WIFI_SSID3= WIFI_PSK3=
@@ -216,7 +216,7 @@ do_wifi() {
         done
     } > $TMP.new
     netconf_write $TMP.new /tmp/wifi/net.conf.bak
-    # Перезапуск и проверка в фоне: если страница открыта по Wi-Fi, связь сейчас пропадёт.
+    # Restart and check in the background: if the page is open over Wi-Fi, the connection will be lost now.
     setsid sh $WIFI apply /tmp/wifi/net.conf.bak < /dev/null > /dev/null 2>&1 9>&- &
     reply 200 "{\"ok\":true,\"applying\":true,\"check_s\":45,\"config\":$(sh $WIFI config)}"
 }
@@ -227,8 +227,8 @@ do_wifi_scan() {
     fail 500 "scan failed: $r"
 }
 
-# netconf_write <новые строки KEY='value'> <копия старого net.conf>: заменить ключи на месте, новые — дописать
-# в конец, старый файл сохранить для отката. На FAT — через временный файл и mv.
+# netconf_write <new KEY='value' lines> <copy of the old net.conf>: replace keys in place, append new ones
+# at the end, keep the old file for rollback. On FAT — via a temporary file and mv.
 netconf_write() {
     { [ -f $NETCONF ] && tr -d '\r' < $NETCONF; } > $TMP.cur
     mkdir -p "${2%/*}"
@@ -242,11 +242,11 @@ netconf_write() {
 
 ip_num() { echo "$1" | awk -F. '{ printf "%.0f", (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'; }
 
-via_if() {      # через какой интерфейс пришёл запрос
+via_if() {      # which interface the request came through
     ip route get "$REMOTE_ADDR" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1
 }
 
-# ---------- проводная сеть (ROADMAP_SD 5.26, custom/eth.sh) ----------
+# ---------- wired network (ROADMAP_SD 5.26, custom/eth.sh) ----------
 do_eth() {
     if [ "$REQUEST_METHOD" = GET ]; then
         reply 200 "{\"ok\":true,\"via\":$(js "$(via_if)"),\"status\":$(sh $ETH status),\"config\":$(sh $ETH config)}"
@@ -288,7 +288,7 @@ do_eth() {
         fi
         for d in $DNS; do valid_ip "$d" || fail 400 "dns: wrong address '$d'"; done
         [ "$WIFI_MODE" = ap ] && [ "${IP%.*}" = "${WIFI_AP_IP%.*}" ] && fail 400 "ip $IP is in the Wi-Fi access point network ($WIFI_AP_IP)"
-        # Адрес занят другим устройством? (только если он новый для камеры)
+        # Is the address taken by another device? (only if it is new for the camera)
         if [ "$IP" != "$(cat /tmp/udhcpc.eth0.ip 2>/dev/null)" ] && [ "$(cat /sys/class/net/eth0/carrier 2>/dev/null)" = 1 ]; then
             arping -D -q -c 2 -w 3 -I eth0 "$IP" > /dev/null 2>&1 || fail 400 "ip $IP is already used by another device on the network"
         fi
@@ -310,7 +310,7 @@ do_eth() {
     lock
     for k in MAC MODE HOSTNAME MTU IP NETMASK GATEWAY DNS; do eval "v=\$$k"; echo "$k=$(sq "$v")"; done > $TMP.new
     netconf_write $TMP.new /tmp/eth/net.conf.bak
-    # Перезапуск в фоне: адрес может смениться. Страница, которая снова видит камеру, шлёт confirm=1.
+    # Restart in the background: the address may change. A page that sees the camera again sends confirm=1.
     setsid sh $ETH apply /tmp/eth/net.conf.bak < /dev/null > /dev/null 2>&1 9>&- &
     reply 200 "{\"ok\":true,\"applying\":true,\"confirm_s\":90,\"new_ip\":$([ "$MODE" = static ] && js "$IP" || echo null),\"config\":$(sh $ETH config)}"
 }

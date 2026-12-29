@@ -1,39 +1,39 @@
 /*
- * WebRTC для vrec (ROADMAP_SD 5.16). Интерфейс и общая схема — webrtc.h.
+ * WebRTC for vrec (ROADMAP_SD 5.16). Interface and overall scheme — webrtc.h.
  *
- * Готовые WebRTC-библиотеки не подошли: go2rtc на камере не помещается в память (ROADMAP_SD 5.16), libpeer
- * рассчитан на роль инициатора (PT 96, mid и sendrecv в ответе зашиты, на оффер браузера ответить не может).
- * Сложное берётся готовым: DTLS — mbedTLS, SRTP — libsrtp (tools/build_webrtc.sh). Здесь — только то, что нужно
- * камере, которая отдаёт одно видео в локальной сети:
- *   - ICE-lite (RFC 8445, 2.5): камера кандидатов не проверяет, только отвечает на STUN Binding браузера
- *     (MESSAGE-INTEGRITY по ice-pwd, FINGERPRINT). Адрес браузера — из запроса с USE-CANDIDATE (или первого);
- *   - DTLS 1.2, камера — сервер (a=setup:passive). Сертификат ECDSA P-256 создаётся при старте, его SHA-256 —
- *     в SDP. Сертификат браузера сверяется с a=fingerprint оффера. Ключи SRTP — экспортер RFC 5764;
- *   - RTP H.264 (RFC 6184): NAL целиком или FU-A, SPS/PPS перед IDR, если кодер их не положил. Новый клиент ждёт
- *     IDR, PLI/FIR браузера → webrtc_need_idr() → vrec просит IDR у кодера. Повторной передачи (NACK) нет.
- * Один UDP-сокет на всех: STUN узнаётся по первому байту (0–3), DTLS (20–63), RTP/RTCP (128–191) — по адресу.
+ * Ready-made WebRTC libraries did not fit: go2rtc does not fit into the camera's memory (ROADMAP_SD 5.16), libpeer
+ * is designed for the offerer role (PT 96, mid and sendrecv in the answer are hardcoded, it cannot answer a browser offer).
+ * The hard parts are taken off the shelf: DTLS — mbedTLS, SRTP — libsrtp (tools/build_webrtc.sh). Here is only what
+ * a camera serving a single video on a local network needs:
+ *   - ICE-lite (RFC 8445, 2.5): the camera does not check candidates, it only answers the browser's STUN Binding
+ *     (MESSAGE-INTEGRITY with ice-pwd, FINGERPRINT). The browser address comes from a request with USE-CANDIDATE (or the first);
+ *   - DTLS 1.2, the camera is the server (a=setup:passive). An ECDSA P-256 certificate is created at startup, its SHA-256
+ *     goes into the SDP. The browser certificate is checked against the offer's a=fingerprint. SRTP keys — RFC 5764 exporter;
+ *   - RTP H.264 (RFC 6184): whole NAL or FU-A, SPS/PPS before IDR if the encoder did not put them. A new client waits
+ *     for an IDR, browser PLI/FIR → webrtc_need_idr() → vrec requests an IDR from the encoder. No retransmission (NACK).
+ * One UDP socket for everyone: STUN is recognised by the first byte (0–3), DTLS (20–63), RTP/RTCP (128–191) — by address.
  *
- * Звук (ROADMAP_SD 5.20): если звук в vrec включён (webrtc_audio) и в оффере есть PCMA/8000, ответ содержит
- * звуковую секцию в той же связке BUNDLE (тот же DTLS и SRTP, свой SSRC). PCM микрофона (16 кГц) приходит из
- * потока звука (webrtc_push_audio): полуполосный фильтр и прореживание до 8 кГц, G.711 A-law, пакеты по 20 мс
- * во все сессии со звуком. RTP-метка звука — из метки кадра PCM (мкс, те же часы, что PTS видео), и раз в секунду
- * на каждый поток сессии идёт RTCP SR с одной шкалой NTP (= PTS): по ним браузер сводит звук с картинкой.
- * Домофон (ROADMAP_SD 5.21): если браузер в звуковой секции шлёт (a=sendrecv/sendonly) и динамик включён
- * (spk_talk_ok), ответ — sendrecv (или recvonly без звука камеры), входящий SRTP с PT PCMA расшифровывается
- * (srtp_in, ssrc_any_inbound) и полезная нагрузка уходит в speaker.c (spk_talk): там разговор, буфер и глушение
- * микрофона на время разговора.
+ * Audio (ROADMAP_SD 5.20): if audio is enabled in vrec (webrtc_audio) and the offer has PCMA/8000, the answer contains
+ * an audio section in the same BUNDLE group (same DTLS and SRTP, its own SSRC). Microphone PCM (16 kHz) comes from
+ * the audio thread (webrtc_push_audio): half-band filter and decimation to 8 kHz, G.711 A-law, 20 ms packets
+ * to all sessions with audio. The audio RTP timestamp comes from the PCM frame timestamp (µs, same clock as video PTS),
+ * and once a second every session stream gets an RTCP SR on one NTP scale (= PTS): the browser uses them to sync A/V.
+ * Intercom (ROADMAP_SD 5.21): if the browser sends in the audio section (a=sendrecv/sendonly) and the speaker is on
+ * (spk_talk_ok), the answer is sendrecv (or recvonly without camera audio), incoming SRTP with PT PCMA is decrypted
+ * (srtp_in, ssrc_any_inbound) and the payload goes to speaker.c (spk_talk): talk handling, buffer and muting of
+ * the microphone during a talk are there.
  *
- * Сигнализация — файлы в /tmp/webrtc (их пишет и читает cgi-bin/api, httpd с его Basic-авторизацией — снаружи):
- *   <id>.offer   первая строка "src=<поток>", дальше SDP-оффер браузера. id — [0-9A-Za-z], до 32 символов.
- *                CGI пишет во временный файл и переименовывает, vrec просматривает каталог раз в 100 мс
- *                (inotify в стоковом ядре выключен: ENOSYS).
- *   <id>.answer  ответ vrec: "ok <сессия>" и SDP-ответ, или "error <текст>". Удаляет CGI.
- *   <сессия>.close  закрыть сессию (кнопка «стоп» на странице, WHEP DELETE).
- * Сессия закрывается и сама: браузер не прислал STUN 30 с (у браузеров проверка согласия раз в ~5 с), DTLS
- * close_notify, не подключился за 20 с после ответа.
+ * Signalling — files in /tmp/webrtc (written and read by cgi-bin/api, httpd with its Basic auth is on the outside):
+ *   <id>.offer   first line "src=<stream>", then the browser's SDP offer. id is [0-9A-Za-z], up to 32 characters.
+ *                CGI writes a temporary file and renames it, vrec scans the directory every 100 ms
+ *                (inotify is disabled in the stock kernel: ENOSYS).
+ *   <id>.answer  vrec's reply: "ok <session>" and the SDP answer, or "error <text>". Removed by CGI.
+ *   <session>.close  close the session ("stop" button on the page, WHEP DELETE).
+ * A session also closes by itself: no STUN from the browser for 30 s (browsers check consent every ~5 s), DTLS
+ * close_notify, not connected within 20 s after the answer.
  *
- * Потоки: поток webrtc (сокет, каталог сигнализации, рукопожатия, таймауты) и потоки кодеров (webrtc_push: упаковка, SRTP,
- * sendto). Сессии — под g.mtx. srtp_out трогают только потоки кодеров, srtp_in и ssl — только поток webrtc.
+ * Threads: the webrtc thread (socket, signalling directory, handshakes, timeouts) and encoder threads (webrtc_push:
+ * packing, SRTP, sendto). Sessions are under g.mtx. srtp_out is touched only by encoder threads, srtp_in and ssl only by webrtc.
  */
 #include "webrtc.h"
 #include "core/ipcam.h"
@@ -70,11 +70,11 @@
 #include <psa/crypto.h>
 #include <srtp2/srtp.h>
 
-#define MAX_SESSIONS    8               /* на всю камеру (страница — две: main и gun); ~13 КБ на сессию (TLS, SRTP) */
+#define MAX_SESSIONS    8               /* for the whole camera (the page is two: main and gun); ~13 KB per session (TLS, SRTP) */
 #define DTLS_MTU        1200
-#define RTP_PAYLOAD_MAX 1160            /* + 12 заголовок + 10 тег SRTP < DTLS_MTU */
-#define CONNECT_TIMEOUT 20.0            /* с от ответа до подключения */
-#define STUN_TIMEOUT    30.0            /* с без STUN от браузера — сессию закрыть */
+#define RTP_PAYLOAD_MAX 1160            /* + 12 header + 10 SRTP tag < DTLS_MTU */
+#define CONNECT_TIMEOUT 20.0            /* s from answer to connection */
+#define STUN_TIMEOUT    30.0            /* s without STUN from the browser — close the session */
 #define SDP_MAX         16384
 #define STUN_COOKIE     0x2112A442u
 
@@ -82,50 +82,50 @@ enum { S_FREE, S_ICE, S_DTLS, S_LIVE };
 
 struct session {
     int state, stream;
-    char ufrag[9], pwd[25];             /* свои ICE-реквизиты */
-    char rufrag[64];                    /* ufrag браузера (проверяем USERNAME) */
-    char rfp[100];                      /* a=fingerprint браузера (sha-256, "AB:CD:...") */
-    int pt;                             /* payload type H.264 из оффера */
-    int apt;                            /* PCMA из оффера, -1 — без звука */
-    int a_send, a_recv;                 /* звук камеры → браузеру; голос браузера → динамику (5.21) */
-    unsigned long arecv, arecv_bad;     /* пакетов голоса принято; отброшено (SRTP, не тот PT) */
+    char ufrag[9], pwd[25];             /* own ICE credentials */
+    char rufrag[64];                    /* browser ufrag (USERNAME is checked) */
+    char rfp[100];                      /* browser a=fingerprint (sha-256, "AB:CD:...") */
+    int pt;                             /* H.264 payload type from the offer */
+    int apt;                            /* PCMA from the offer, -1 — no audio */
+    int a_send, a_recv;                 /* camera audio → browser; browser voice → speaker (5.21) */
+    unsigned long arecv, arecv_bad;     /* voice packets accepted; dropped (SRTP, wrong PT) */
     uint32_t assrc, ats_base;
     uint16_t aseq;
     unsigned long asent;
-    uint32_t voct, aoct;                /* байт полезной нагрузки — для RTCP SR */
-    double v_sr, a_sr;                  /* когда слали SR видео и звука */
-    struct sockaddr_in addr;            /* выбранный адрес браузера */
+    uint32_t voct, aoct;                /* payload bytes — for RTCP SR */
+    double v_sr, a_sr;                  /* when the video and audio SR were sent */
+    struct sockaddr_in addr;            /* selected browser address */
     int have_addr;
     double created, last_stun;
     mbedtls_ssl_context ssl;
     int ssl_on;
-    const uint8_t *in; size_t in_len;   /* датаграмма для BIO mbedTLS */
-    double t_int, t_fin;                /* таймер DTLS: моменты промежуточного и окончательного срабатывания */
+    const uint8_t *in; size_t in_len;   /* datagram for the mbedTLS BIO */
+    double t_int, t_fin;                /* DTLS timer: intermediate and final expiry moments */
     unsigned char master[48], randoms[64];
     mbedtls_tls_prf_types prf;
     int have_keys;
     srtp_t srtp_out, srtp_in;
     uint32_t ssrc, ts_base;
     uint16_t seq;
-    int wait_key;                       /* видео ещё не шло или сбилось: ждать IDR */
+    int wait_key;                       /* video not started yet or broken: wait for IDR */
     unsigned long sent, dropped;
-    /* Диагностика (лог раз в 10 с при изменениях, иначе раз в минуту): из RTCP браузера и своих счётчиков. */
+    /* Diagnostics (logged every 10 s on changes, otherwise once a minute): from browser RTCP and own counters. */
     unsigned long frames, nack, nack_pkts, pli, send_err;
-    int rr_lost, rr_frac;               /* потеряно всего, доля потерь за интервал RR (x/256) */
-    unsigned rr_jitter;                 /* джиттер, единицы 90 кГц */
+    int rr_lost, rr_frac;               /* lost in total, loss fraction over the RR interval (x/256) */
+    unsigned rr_jitter;                 /* jitter, 90 kHz units */
     double t_stat;
     unsigned long st_sent, st_frames, st_nack, st_pli, st_err, st_drop;
     int st_lost;
-    /* Сборка ClientHello из фрагментов (hello_asm): запись DTLS целиком — для mbedTLS. */
-    uint8_t *hello, *hello_got;         /* 13 + 12 + len байт; отметки полученных байт тела */
+    /* Reassembling ClientHello from fragments (hello_asm): a whole DTLS record for mbedTLS. */
+    uint8_t *hello, *hello_got;         /* 13 + 12 + len bytes; marks of received body bytes */
     unsigned hello_len, hello_have;
     int hello_done;
 };
 
 struct stream {
     char name[32];
-    uint8_t hdr[256]; unsigned hdr_len; /* SPS+PPS кодера (Annex-B) */
-    int profile_idc;                    /* из SPS: 66 baseline, 77 main, 100 high */
+    uint8_t hdr[256]; unsigned hdr_len; /* encoder SPS+PPS (Annex-B) */
+    int profile_idc;                    /* from SPS: 66 baseline, 77 main, 100 high */
     volatile int need_idr, clients;
 };
 
@@ -143,14 +143,14 @@ static struct {
     mbedtls_pk_context key;
     mbedtls_x509_crt crt;
     mbedtls_ssl_config conf;
-    char fp[100];                       /* отпечаток своего сертификата для SDP */
-    /* Звук: только поток звука (webrtc_push_audio), кроме audio. */
-    int audio;                          /* звук включён в vrec */
-    int16_t hist[7];                    /* хвост входа для фильтра 16 → 8 кГц */
-    int phase;                          /* 0/1: какой входной отсчёт даёт выходной */
-    uint8_t apkt[160];                  /* 20 мс A-law 8 кГц */
+    char fp[100];                       /* fingerprint of own certificate for SDP */
+    /* Audio: only the audio thread (webrtc_push_audio), except audio. */
+    int audio;                          /* audio is enabled in vrec */
+    int16_t hist[7];                    /* input tail for the 16 → 8 kHz filter */
+    int phase;                          /* 0/1: which input sample produces an output one */
+    uint8_t apkt[160];                  /* 20 ms of A-law 8 kHz */
     int an;
-    uint64_t apts;                      /* метка первого отсчёта пакета, мкс */
+    uint64_t apts;                      /* timestamp of the packet's first sample, µs */
 } g = { .fd = -1, .wake = { -1, -1 }, .mtx = PTHREAD_MUTEX_INITIALIZER };
 
 static void wmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -176,7 +176,7 @@ static void rnd(void *p, size_t n)
     mbedtls_ctr_drbg_random(&g.drbg, p, n);
 }
 
-static void rnd_str(char *s, int n)     /* ICE: ufrag/pwd из ice-chars, берём только буквы и цифры */
+static void rnd_str(char *s, int n)     /* ICE: ufrag/pwd from ice-chars, take only letters and digits */
 {
     static const char a[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     uint8_t b[32];
@@ -198,7 +198,7 @@ static void fp_hex(const unsigned char *der, size_t len, char *out)
         sprintf(out + 3 * i, "%02X%s", h[i], i < 31 ? ":" : "");
 }
 
-/* ---------------------------------------------------------------- сертификат и конфиг DTLS */
+/* ---------------------------------------------------------------- certificate and DTLS config */
 
 static void tls_debug(void *ctx, int level, const char *file, int line, const char *str)
 {
@@ -207,7 +207,7 @@ static void tls_debug(void *ctx, int level, const char *file, int line, const ch
 
 static int cert_verify_any(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
 {
-    *flags = 0;                         /* сертификат браузера самоподписан: сверяем отпечаток после рукопожатия */
+    *flags = 0;                         /* the browser certificate is self-signed: verify the fingerprint after the handshake */
     return 0;
 }
 
@@ -259,20 +259,20 @@ static int tls_init(void)
         return -1;
     }
     mbedtls_ssl_conf_rng(&g.conf, mbedtls_ctr_drbg_random, &g.drbg);
-    if (getenv("WEBRTC_TLS_DEBUG")) {   /* отладка рукопожатия: WEBRTC_TLS_DEBUG=1..4 в окружении vrec */
+    if (getenv("WEBRTC_TLS_DEBUG")) {   /* handshake debugging: WEBRTC_TLS_DEBUG=1..4 in the vrec environment */
         mbedtls_ssl_conf_dbg(&g.conf, tls_debug, NULL);
         mbedtls_debug_set_threshold(atoi(getenv("WEBRTC_TLS_DEBUG")));
     }
     mbedtls_ssl_conf_own_cert(&g.conf, &g.crt, &g.key);
-    /* Сертификат браузера нужен (его отпечаток в оффере), но цепочки у него нет: OPTIONAL + свой «CA»,
-     * проверку подписи отключает cert_verify_any. */
+    /* The browser certificate is needed (its fingerprint is in the offer) but it has no chain: OPTIONAL + own "CA",
+     * cert_verify_any disables signature verification. */
     mbedtls_ssl_conf_authmode(&g.conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_ca_chain(&g.conf, &g.crt, NULL);
     mbedtls_ssl_conf_verify(&g.conf, cert_verify_any, NULL);
-    /* Без списка CA в CertificateRequest: иначе клиент (pion, Go crypto/tls) ищет сертификат под CN=vrec,
-     * не находит и шлёт пустой Certificate. */
+    /* No CA list in CertificateRequest: otherwise the client (pion, Go crypto/tls) looks for a certificate under CN=vrec,
+     * does not find one and sends an empty Certificate. */
     mbedtls_ssl_conf_cert_req_ca_list(&g.conf, MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED);
-    /* HelloVerifyRequest не нужен: адрес браузера уже подтверждён STUN с паролем ICE. */
+    /* HelloVerifyRequest is not needed: the browser address is already confirmed by STUN with the ICE password. */
     mbedtls_ssl_conf_dtls_cookies(&g.conf, NULL, NULL, NULL);
     mbedtls_ssl_conf_handshake_timeout(&g.conf, 400, 10000);
     if ((ret = mbedtls_ssl_conf_dtls_srtp_protection_profiles(&g.conf, prof))) {
@@ -286,7 +286,7 @@ static int tls_init(void)
     return 0;
 }
 
-/* ---------------------------------------------------------------- BIO и таймер mbedTLS */
+/* ---------------------------------------------------------------- BIO and timer of mbedTLS */
 
 static double mono(void)
 {
@@ -353,7 +353,7 @@ static void export_keys(void *ctx, mbedtls_ssl_key_export_type type, const unsig
     s->have_keys = 1;
 }
 
-/* ---------------------------------------------------------------- сессии */
+/* ---------------------------------------------------------------- sessions */
 
 static void session_close(struct session *s, const char *why)
 {
@@ -418,7 +418,7 @@ static int srtp_make(srtp_t *ctx, const unsigned char *key, const unsigned char 
     return srtp_create(ctx, &p) == srtp_err_status_ok ? 0 : -1;
 }
 
-/* Рукопожатие прошло: сверить сертификат браузера, вывести ключи SRTP (RFC 5764, 4.2). */
+/* Handshake done: verify the browser certificate, derive SRTP keys (RFC 5764, 4.2). */
 static int session_live(struct session *s)
 {
     const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s->ssl);
@@ -447,7 +447,7 @@ static int session_live(struct session *s)
         return -1;
     }
     memset(s->master, 0, sizeof(s->master));
-    /* client key, server key, client salt, server salt; камера — сервер */
+    /* client key, server key, client salt, server salt; the camera is the server */
     if (srtp_make(&s->srtp_out, km + 16, km + 46, 1) || srtp_make(&s->srtp_in, km, km + 32, 0)) {
         session_close(s, "srtp_create failed");
         return -1;
@@ -506,7 +506,7 @@ static void stun_in(uint8_t *b, int n, const struct sockaddr_in *from)
     const char *colon;
 
     if (n < 20 || get16(b) != 0x0001 || get32(b + 4) != STUN_COOKIE || (len = get16(b + 2)) + 20 > (unsigned)n)
-        return;                         /* только Binding Request */
+        return;                         /* Binding Request only */
     for (off = 20; off + 4 <= 20 + len; off += 4 + ((get16(b + off + 2) + 3) & ~3u)) {
         unsigned t = get16(b + off), l = get16(b + off + 2);
 
@@ -517,7 +517,7 @@ static void stun_in(uint8_t *b, int n, const struct sockaddr_in *from)
             ulen = l;
         } else if (t == 0x0008 && l == 20) {
             mi = off;
-            break;                      /* после MESSAGE-INTEGRITY — только FINGERPRINT */
+            break;                      /* after MESSAGE-INTEGRITY only FINGERPRINT */
         }
         if (t == 0x0025)
             use_cand = 1;
@@ -529,12 +529,12 @@ static void stun_in(uint8_t *b, int n, const struct sockaddr_in *from)
     if (s->rufrag[0] && (strlen(s->rufrag) != ulen - (colon + 1 - (const char *)user) ||
                          memcmp(colon + 1, s->rufrag, strlen(s->rufrag))))
         return;
-    put16(b + 2, mi - 20 + 24);         /* длина — по конец MESSAGE-INTEGRITY */
+    put16(b + 2, mi - 20 + 24);         /* length — up to the end of MESSAGE-INTEGRITY */
     hmac_sha1(s->pwd, b, mi, h);
     if (memcmp(h, b + mi + 4, 20))
         return;
 
-    /* ответ: XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY, FINGERPRINT */
+    /* reply: XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY, FINGERPRINT */
     put16(r, 0x0101);
     memcpy(r + 4, b + 4, 16);           /* cookie + transaction id */
     put16(r + 20, 0x0020);
@@ -554,8 +554,8 @@ static void stun_in(uint8_t *b, int n, const struct sockaddr_in *from)
     sendto(g.fd, r, 64, 0, (const struct sockaddr *)from, sizeof(*from));
 
     s->last_stun = mono();
-    /* Адрес браузера: первый проверенный STUN, а выдвинутая браузером пара (USE-CANDIDATE) его переопределяет —
-     * до конца рукопожатия. Потом адрес не меняется: проверки согласия идут с той же пары. */
+    /* Browser address: the first verified STUN, and the pair nominated by the browser (USE-CANDIDATE) overrides it —
+     * until the handshake ends. After that the address does not change: consent checks come from the same pair. */
     if (s->state != S_LIVE && (!s->have_addr || (use_cand && (s->addr.sin_addr.s_addr != from->sin_addr.s_addr ||
                                                               s->addr.sin_port != from->sin_port)))) {
         s->addr = *from;
@@ -566,7 +566,7 @@ static void stun_in(uint8_t *b, int n, const struct sockaddr_in *from)
     }
 }
 
-/* ---------------------------------------------------------------- голос от браузера (домофон, 5.21) */
+/* ---------------------------------------------------------------- voice from the browser (intercom, 5.21) */
 
 static void rtp_in(struct session *s, uint8_t *b, int n)
 {
@@ -579,10 +579,10 @@ static void rtp_in(struct session *s, uint8_t *b, int n)
         return;
     }
     h = 12 + 4 * (b[0] & 0x0f);
-    if ((b[0] & 0x10) && h + 4 <= n)            /* расширение заголовка (audio level, mid...) */
+    if ((b[0] & 0x10) && h + 4 <= n)            /* header extension (audio level, mid...) */
         h += 4 + 4 * get16(b + h + 2);
     pl = n - h;
-    if ((b[0] & 0x20) && pl > 0)                /* выравнивание */
+    if ((b[0] & 0x20) && pl > 0)                /* padding */
         pl -= b[n - 1];
     if (pl <= 0)
         return;
@@ -591,7 +591,7 @@ static void rtp_in(struct session *s, uint8_t *b, int n)
     spk_talk((int)(s - g.ss), b + h, pl);
 }
 
-/* ---------------------------------------------------------------- RTCP от браузера */
+/* ---------------------------------------------------------------- RTCP from the browser */
 
 static void rtcp_in(struct session *s, uint8_t *b, int n)
 {
@@ -606,7 +606,7 @@ static void rtcp_in(struct session *s, uint8_t *b, int n)
             s->wait_key = 1;
             s->pli++;
             g.st[s->stream].need_idr = 1;
-        } else if (pt == 205 && fmt == 1) {    /* RTPFB: generic NACK, FCI по 4 байта: PID + BLP */
+        } else if (pt == 205 && fmt == 1) {    /* RTPFB: generic NACK, FCI of 4 bytes each: PID + BLP */
             int k;
 
             for (k = off + 12; k + 4 <= off + l && k + 4 <= n; k += 4) {
@@ -617,7 +617,7 @@ static void rtcp_in(struct session *s, uint8_t *b, int n)
                 for (; blp; blp &= blp - 1)
                     s->nack_pkts++;
             }
-        } else if ((pt == 201 || pt == 200) && (b[off] & 0x1f) && off + l <= n) {   /* RR/SR: первый блок */
+        } else if ((pt == 201 || pt == 200) && (b[off] & 0x1f) && off + l <= n) {   /* RR/SR: first block */
             const uint8_t *rb = b + off + (pt == 201 ? 8 : 28);
 
             if (rb + 24 <= b + off + l && get32(rb) == s->ssrc) {
@@ -631,13 +631,13 @@ static void rtcp_in(struct session *s, uint8_t *b, int n)
 }
 
 /*
- * ClientHello по частям. mbedTLS собирает из фрагментов любые сообщения рукопожатия DTLS, кроме ClientHello
- * ("ClientHello fragmentation not supported"), а Chrome с обменом X25519MLKEM768 шлёт ClientHello ~1.8 КБ
- * двумя-тремя фрагментами. Копим фрагменты (сообщение 0, тип 1) по смещениям и, когда собрано всё, отдаём mbedTLS
- * одной записью: заголовок записи — от первого фрагмента, в заголовке рукопожатия смещение 0 и длина целиком.
- * В хэш рукопожатия по RFC 6347 (4.2.6) и так идёт несобранная форма, поэтому подмены нет.
- * Возвращает: 1 — ClientHello собран (s->in указывает на запись), 0 — ждать дальше, -1 — не ClientHello по частям
- * (датаграмму отдать mbedTLS как есть).
+ * ClientHello in parts. mbedTLS reassembles any DTLS handshake message from fragments except ClientHello
+ * ("ClientHello fragmentation not supported"), while Chrome with the X25519MLKEM768 exchange sends a ~1.8 KB ClientHello
+ * in two or three fragments. Collect the fragments (message 0, type 1) by offset and, once complete, give mbedTLS
+ * a single record: record header from the first fragment, offset 0 and full length in the handshake header.
+ * Per RFC 6347 (4.2.6) the handshake hash takes the unfragmented form anyway, so nothing is substituted.
+ * Returns: 1 — ClientHello assembled (s->in points to the record), 0 — keep waiting, -1 — not a fragmented ClientHello
+ * (pass the datagram to mbedTLS as is).
  */
 static int hello_asm(struct session *s, const uint8_t *b, int n)
 {
@@ -653,7 +653,7 @@ static int hello_asm(struct session *s, const uint8_t *b, int n)
         if (off + 13 + rl > (unsigned)n || r[0] != 22 || h[0] != 1 || get16(h + 4) != 0 || 12 + fl > rl ||
             fo + fl > len || len > 8192)
             return s->hello ? 0 : -1;
-        if (fo == 0 && fl == len && !s->hello) {    /* целиком в одной записи — mbedTLS справится сам */
+        if (fo == 0 && fl == len && !s->hello) {    /* whole in one record — mbedTLS handles it itself */
             s->hello_done = 1;
             return -1;
         }
@@ -663,9 +663,9 @@ static int hello_asm(struct session *s, const uint8_t *b, int n)
                 s->hello = NULL;
                 return -1;
             }
-            memcpy(s->hello, r, 13);                /* тип, версия, эпоха и номер записи — от первого фрагмента */
+            memcpy(s->hello, r, 13);                /* type, version, epoch and record number — from the first fragment */
             put16(s->hello + 11, 12 + len);
-            memcpy(s->hello + 13, h, 6);            /* тип, длина, message_seq */
+            memcpy(s->hello + 13, h, 6);            /* type, length, message_seq */
             memset(s->hello + 19, 0, 3);            /* fragment_offset = 0 */
             memcpy(s->hello + 22, h + 1, 3);        /* fragment_length = length */
             s->hello_len = len;
@@ -689,7 +689,7 @@ static int hello_asm(struct session *s, const uint8_t *b, int n)
     return 1;
 }
 
-/* Раз в 10 с, если были потери, NACK, PLI, ошибки отправки или пропуски; иначе раз в минуту. */
+/* Every 10 s if there were losses, NACK, PLI, send errors or skips; otherwise once a minute. */
 static void session_stat(struct session *s, double t)
 {
     int bad;
@@ -729,7 +729,7 @@ static void udp_in(void)
                 s->in = b;
                 s->in_len = n;
                 if (s->state == S_DTLS) {
-                    if (hello_asm(s, b, n) != 0)    /* 0 — фрагмент ClientHello, ждём остальные */
+                    if (hello_asm(s, b, n) != 0)    /* 0 — a ClientHello fragment, waiting for the rest */
                         session_handshake(s);
                 } else if (s->state == S_LIVE) {
                     uint8_t t[256];
@@ -754,10 +754,10 @@ static void udp_in(void)
 
 struct media {
     char mline[200], mid[64];
-    char rtpmap[160];                   /* a=rtpmap первого PT секции: в отклонённой секции он нужен pion */
+    char rtpmap[160];                   /* a=rtpmap of the section's first PT: pion needs it in a rejected section */
     int video, audio;
-    int pt;                             /* выбранный H.264 / PCMA */
-    int dir;                            /* со стороны браузера: бит 0 — шлёт, бит 1 — принимает (a=sendrecv = 3) */
+    int pt;                             /* selected H.264 / PCMA */
+    int dir;                            /* from the browser side: bit 0 — sends, bit 1 — receives (a=sendrecv = 3) */
 };
 
 static const char *skip_val(const char *line, const char *key)
@@ -776,7 +776,7 @@ static void copy_tok(char *d, size_t dn, const char *s)
     d[i] = 0;
 }
 
-static int first_fmt(const char *mline)   /* "m=audio 9 UDP/TLS/RTP/SAVPF 111 63" → 111, иначе -1 */
+static int first_fmt(const char *mline)   /* "m=audio 9 UDP/TLS/RTP/SAVPF 111 63" → 111, otherwise -1 */
 {
     const char *p = mline;
     int i;
@@ -787,7 +787,7 @@ static int first_fmt(const char *mline)   /* "m=audio 9 UDP/TLS/RTP/SAVPF 111 63
     return p && isdigit((unsigned char)*p) ? atoi(p) : -1;
 }
 
-/* H.264 из оффера: packetization-mode=1, профиль как у кодера (иначе любой с mode=1). */
+/* H.264 from the offer: packetization-mode=1, profile as the encoder's (otherwise any with mode=1). */
 struct h264pt { int pt, mode1, prof; char fmtp[160]; };
 
 static int sdp_answer(struct session *s, struct stream *st, const char *offer, char *ans, size_t an, char *err, size_t en)
@@ -894,8 +894,8 @@ static int sdp_answer(struct session *s, struct stream *st, const char *offer, c
         wmsg("%s: browser offers no H.264 profile %d, using %s (it may not decode)", st->name, st->profile_idc,
              hp[best].fmtp);
     m[vi].pt = s->pt = hp[best].pt;
-    /* Звук: камера шлёт микрофон, если звук в vrec включён и браузер принимает; принимает голос (домофон, 5.21),
-     * если динамик включён и браузер шлёт. Ни то ни другое — секцию отклонить. */
+    /* Audio: the camera sends the microphone if audio is enabled in vrec and the browser receives; accepts voice (intercom,
+     * 5.21) if the speaker is on and the browser sends. Neither — reject the section. */
     s->a_send = s->a_recv = 0;
     if (ai >= 0 && m[ai].pt >= 0) {
         s->a_send = g.audio && (m[ai].dir & 2);
@@ -903,7 +903,7 @@ static int sdp_answer(struct session *s, struct stream *st, const char *offer, c
     }
     s->apt = s->a_send || s->a_recv ? m[ai].pt : -1;
     if (s->apt < 0)
-        ai = -1;                        /* звуковую секцию — отклонить, как остальные */
+        ai = -1;                        /* reject the audio section like the others */
     snprintf(s->rufrag, sizeof(s->rufrag), "%s", ufrag);
     snprintf(s->rfp, sizeof(s->rfp), "%s", fp + 8);
 
@@ -937,8 +937,8 @@ static int sdp_answer(struct session *s, struct stream *st, const char *offer, c
             ADD("a=end-of-candidates\r\n");
             continue;
         }
-        if (i != vi) {                  /* остальное (звук, второе видео, data channel) — отклонить: порт 0, */
-            const char *kind = m[i].mline + 2, *port = strchr(kind, ' '),   /* один формат */
+        if (i != vi) {                  /* everything else (audio, second video, data channel) — reject: port 0, */
+            const char *kind = m[i].mline + 2, *port = strchr(kind, ' '),   /* one format */
                        *proto = port ? strchr(port + 1, ' ') : NULL, *fmt = proto ? strchr(proto + 1, ' ') : NULL;
 
             if (!fmt)
@@ -980,7 +980,7 @@ static int sdp_answer(struct session *s, struct stream *st, const char *offer, c
     return 0;
 }
 
-/* ---------------------------------------------------------------- сигнализация через /tmp/webrtc */
+/* ---------------------------------------------------------------- signalling via /tmp/webrtc */
 
 static int valid_id(const char *s, size_t n)
 {
@@ -1007,7 +1007,7 @@ static void reply(const char *id, const char *status, const char *sdp)
         if (file_commit(f, tmp, fn) == 0)
             return;
     }
-    if (msg_due(&wr_log, 10))           /* браузер получит таймаут: причина — здесь; лог в том же tmpfs — не чаще */
+    if (msg_due(&wr_log, 10))           /* the browser will get a timeout: the reason is here; the log is in the same tmpfs — not too often */
         wmsg("cannot write %s (through .tmp): %s", fn, strerror(errno));
 }
 
@@ -1048,7 +1048,7 @@ static void handle_offer(const char *id)
         if (g.ss[i].state == S_FREE)
             s = &g.ss[i];
     if (!s) {
-        static double full_log;         /* страница повторяет раз в 5 с: в лог не чаще раза в 30 с */
+        static double full_log;         /* the page retries every 5 s: log no more than once in 30 s */
 
         pthread_mutex_unlock(&g.mtx);
         if (msg_due(&full_log, 30))
@@ -1139,7 +1139,7 @@ static void dir_scan(void)
 
     if (!d)
         return;
-    while ((e = readdir(d)) && n < 8)   /* сначала собрать: обработка удаляет файлы из каталога */
+    while ((e = readdir(d)) && n < 8)   /* collect first: processing removes files from the directory */
         if (strlen(e->d_name) < sizeof(names[0]) &&
             ((strstr(e->d_name, ".offer") && !strstr(e->d_name, ".offer.")) || strstr(e->d_name, ".close")))
             snprintf(names[n++], sizeof(names[0]), "%s", e->d_name);
@@ -1164,7 +1164,7 @@ static void dir_clean(void)
     closedir(d);
 }
 
-/* ---------------------------------------------------------------- поток */
+/* ---------------------------------------------------------------- thread */
 
 static void *loop(void *arg)
 {
@@ -1196,7 +1196,7 @@ static void *loop(void *arg)
             else if (t - s->last_stun > STUN_TIMEOUT)
                 session_close(s, "no STUN from browser for 30 s");
             else if (s->state == S_DTLS && timer_get(s) > 0)
-                session_handshake(s);   /* повтор пакетов рукопожатия по таймеру */
+                session_handshake(s);   /* timer-driven retransmission of handshake packets */
             else if (s->state == S_LIVE)
                 session_stat(s, t);
         }
@@ -1248,7 +1248,7 @@ int webrtc_add(const char *name, const uint8_t *hdr, unsigned hdr_len)
     snprintf(st->name, sizeof(st->name), "%s", name);
     memcpy(st->hdr, hdr, hdr_len);
     st->hdr_len = hdr_len;
-    for (i = 0; i + 4 < hdr_len; i++)   /* profile_idc — байт после заголовка NAL SPS */
+    for (i = 0; i + 4 < hdr_len; i++)   /* profile_idc — the byte after the SPS NAL header */
         if (hdr[i] == 0 && hdr[i + 1] == 0 && hdr[i + 2] == 1 && (hdr[i + 3] & 0x1f) == 7) {
             st->profile_idc = hdr[i + 4];
             break;
@@ -1320,10 +1320,10 @@ static int rtp_send(struct session *s, uint32_t ts, int marker, const uint8_t *h
     return 0;
 }
 
-/* RTCP SR (RFC 3550, 6.4.1): NTP — из PTS (мкс, монотонные часы MPP), одна шкала для видео и звука. */
+/* RTCP SR (RFC 3550, 6.4.1): NTP from PTS (µs, monotonic MPP clock), one scale for video and audio. */
 static void sr_send(struct session *s, uint32_t ssrc, uint32_t rtp_ts, uint64_t pts_us, uint32_t pkts, uint32_t oct)
 {
-    uint8_t b[28 + 16 + 4];             /* SR + запас под тег SRTCP и индекс */
+    uint8_t b[28 + 16 + 4];             /* SR + room for the SRTCP tag and index */
     int n = 28;
     uint64_t sec = pts_us / 1000000, frac = (pts_us % 1000000) * 4294967296ULL / 1000000;
 
@@ -1362,7 +1362,7 @@ static int nal_send(struct session *s, uint32_t ts, int last, const uint8_t *nal
     return 0;
 }
 
-/* NAL-юниты Annex-B: [начало, длина] без стартового кода. */
+/* Annex-B NAL units: [start, length] without the start code. */
 static int nal_split(const uint8_t *b, unsigned n, const uint8_t **np, int *nl, int max)
 {
     unsigned i = 0, start = 0;
@@ -1391,7 +1391,7 @@ static int nal_split(const uint8_t *b, unsigned n, const uint8_t **np, int *nl, 
     return c;
 }
 
-/* Кадр не копируется: NAL режутся и уходят в пакеты прямо из памяти вызывающего (кольцо кадров, ring.c). */
+/* The frame is not copied: NALs are sliced and packetised straight from the caller's memory (frame ring, ring.c). */
 void webrtc_push(int id, const uint8_t *p, unsigned len, uint64_t pts_us, int key)
 {
     struct stream *st;
@@ -1426,7 +1426,7 @@ void webrtc_push(int id, const uint8_t *p, unsigned len, uint64_t pts_us, int ke
         for (i = 0; i < nn && !fail; i++) {
             int t = np[i][0] & 0x1f;
 
-            if (t == 9 && i + 1 < nn)  /* AUD браузеру не нужен */
+            if (t == 9 && i + 1 < nn)  /* the browser does not need AUD */
                 continue;
             fail = nal_send(s, s->ts_base + ts, i == nn - 1, np[i], nl[i]);
         }
@@ -1435,7 +1435,7 @@ void webrtc_push(int id, const uint8_t *p, unsigned len, uint64_t pts_us, int ke
             s->v_sr = mono();
             sr_send(s, s->ssrc, s->ts_base + ts, pts_us, (uint32_t)s->sent, s->voct);
         }
-        if (fail) {                     /* сокет переполнен: дальше только с ключевого кадра */
+        if (fail) {                     /* socket is full: from here on only from a keyframe */
             s->send_err++;
             s->wait_key = 1;
             s->dropped++;
@@ -1445,14 +1445,14 @@ void webrtc_push(int id, const uint8_t *p, unsigned len, uint64_t pts_us, int ke
     pthread_mutex_unlock(&g.mtx);
 }
 
-/* ---------------------------------------------------------------- звук: PCM 16 кГц → PCMA 8 кГц (5.20) */
+/* ---------------------------------------------------------------- audio: PCM 16 kHz → PCMA 8 kHz (5.20) */
 
 void webrtc_audio(int on)
 {
     g.audio = on;
 }
 
-/* G.711 A-law (ITU-T G.711), 16-битный линейный вход. */
+/* G.711 A-law (ITU-T G.711), 16-bit linear input. */
 static uint8_t alaw(int16_t pcm)
 {
     int v = pcm, sign = 0x80, seg, exp;
@@ -1462,7 +1462,7 @@ static uint8_t alaw(int16_t pcm)
         v = -v - 1;
         sign = 0;
     }
-    v >>= 3;                            /* 13 бит */
+    v >>= 3;                            /* 13 bits */
     if (v > 0xFFF)
         v = 0xFFF;
     for (seg = 0, exp = v >> 5; exp; exp >>= 1)
@@ -1475,7 +1475,7 @@ static uint8_t alaw(int16_t pcm)
 
 static void apkt_send(void)
 {
-    uint32_t ts = (uint32_t)(g.apts * 8 / 1000);  /* 8 кГц */
+    uint32_t ts = (uint32_t)(g.apts * 8 / 1000);  /* 8 kHz */
     int k;
 
     for (k = 0; k < MAX_SESSIONS; k++) {
@@ -1507,7 +1507,7 @@ static void apkt_send(void)
 
 void webrtc_push_audio(const int16_t *pcm, unsigned n, uint64_t pts_us, unsigned rate)
 {
-    /* Полуполосный КИХ, 7 отводов (−1 0 9 16 9 0 −1)/32: срез ~4 кГц перед прореживанием 2:1. */
+    /* Half-band FIR, 7 taps (−1 0 9 16 9 0 −1)/32: cutoff ~4 kHz before 2:1 decimation. */
     static const int h[7] = { -1, 0, 9, 16, 9, 0, -1 };
     unsigned i;
     int k, any = 0;
@@ -1541,7 +1541,7 @@ void webrtc_push_audio(const int16_t *pcm, unsigned n, uint64_t pts_us, unsigned
         } else {
             y = pcm[i];
         }
-        if (!g.an)                      /* метка первого отсчёта пакета; фильтр сдвигает на 3 отсчёта 16 кГц */
+        if (!g.an)                      /* timestamp of the packet's first sample; the filter shifts by 3 samples of 16 kHz */
             g.apts = pts_us + (uint64_t)i * 1000000 / rate - (rate == 16000 ? 187 : 0);
         g.apkt[g.an++] = alaw((int16_t)y);
         if (g.an == 160) {

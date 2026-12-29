@@ -1,7 +1,7 @@
-# cgi-bin/api: GET|POST video, POST restart|start|stop|reboot. Подключается из api (use video), сам не запускается: общие функции и
-# переменные (reply, fail, param, app_pid, $TMP, ...) — там.
+# cgi-bin/api: GET|POST video, POST restart|start|stop|reboot. Sourced from api (use video), not run by itself: common functions and
+# variables (reply, fail, param, app_pid, $TMP, ...) are there.
 
-sizes() {       # допустимые размеры кадра из vrec -h: "1280x720 1024x576 ..."
+sizes() {       # allowed frame sizes from vrec -h: "1280x720 1024x576 ..."
     vrec_help
     echo "$SIZES"
 }
@@ -13,7 +13,7 @@ sizes_json() {
     echo "[$_s]"
 }
 
-fps_json() {    # {"1280x720":[5,10,15],...} из vrec -h: "fps by size (-f, -F): 1280x720=5,10,15 ..."
+fps_json() {    # {"1280x720":[5,10,15],...} from vrec -h: "fps by size (-f, -F): 1280x720=5,10,15 ..."
     vrec_help
     _s=
     for _z in $FPS; do
@@ -29,10 +29,10 @@ do_video_get() {
     reply 200 "{\"ok\":true,\"saved\":$saved,\"active\":${active:-null},\"sizes\":$(sizes_json),\"fps\":$(fps_json),\"args\":$(js "$ARGS")}"
 }
 
-# Поворот применяется без перезапуска, если кроме него менять нечего: ни в этом запросе, ни среди сохранённого
-# раньше с apply=0. Код 1 — нужен перезапуск (в том числе когда плата или vrec так не умеют).
+# Rotation is applied without a restart if there is nothing else to change: neither in this request nor among what was saved
+# earlier with apply=0. Code 1 — a restart is needed (including when the board or vrec cannot do it that way).
 other_keys() { grep -v '^[[:space:]]*rotate[[:space:]]*=' "$1"; }
-other_conf() { sed 's/"rotate": *[0-9]*, *//; s/"outdir": *"[^"]*", *//'; }     # outdir vrec подставляет сам
+other_conf() { sed 's/"rotate": *[0-9]*, *//; s/"outdir": *"[^"]*", *//'; }     # vrec substitutes outdir itself
 rotate_live() {
     pid=$(app_pid)
     [ -n "$pid" ] || return 1
@@ -56,15 +56,15 @@ do_video_post() {
     [ -x $VREC ] || fail 500 "no $VREC"
     read_params
     apply=$(param apply) || apply=1
-    # size=WxH → width + height, gun_size=WxH → gun_width + gun_height; пара проверяется в vrec (frame_sizes).
+    # size=WxH → width + height, gun_size=WxH → gun_width + gun_height; the pair is checked in vrec (frame_sizes).
     : > $TMP.set
     while IFS= read -r kv; do
         k=${kv%%=*} v=${kv#*=}
         case "$k" in
         apply) ;;
         gun) fail 400 "gun (second sensor) is always on and cannot be switched by the API" ;;
-        # маски — только через POST osd: там новой фигуре main ставится @pan,tilt (иначе не поедет за сценой) или 409,
-        # если положение головы неизвестно; vrec применяет их без перезапуска
+        # masks — only via POST osd: there a new main shape gets @pan,tilt (otherwise it will not move with the scene) or 409
+        # if the head position is unknown; vrec applies them without a restart
         mask|gun_mask) fail 400 "$k is set by POST $SCRIPT_NAME/osd?$k=..., not by video" ;;
         size|gun_size)
             p=${k%size}
@@ -91,7 +91,7 @@ do_video_post() {
         run_app restart
         restarted=true
         if ! wait_vrec; then
-            # Возврат прежнего файла и ещё один перезапуск.
+            # Restore the previous file and restart once more.
             if [ -s $TMP.old ]; then cp $TMP.old $CONF.new && mv -f $CONF.new $CONF; else rm -f $CONF; fi
             sync
             run_app restart
@@ -120,7 +120,7 @@ do_reboot() {
     need POST
     lock
     logger -t api "reboot requested from ${REMOTE_ADDR:-?}"
-    # Ответ уйдёт до перезагрузки: фоновая цепочка без связи с stdout CGI, httpd не ждёт её.
+    # The response goes out before the reboot: a background chain without a link to the CGI stdout, httpd does not wait for it.
     setsid sh -c "sleep 1; sh $APPDIR/run.sh stop; sync; reboot" < /dev/null > /dev/null 2>&1 9>&- &
     reply 200 '{"ok":true,"reboot":"in 1 s"}'
 }

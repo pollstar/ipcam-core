@@ -1,36 +1,36 @@
-# common.mk — общие правила сборки приложения. Подключается из Makefile проекта платы:
+# common.mk — common application build rules. Included from the Makefile of the board project:
 #
-#   CORE  := $(abspath ../ipcam-core)        # где лежит этот репозиторий (submodule)
-#   include $(CORE)/mk/common.mk             # после board.mk и флагов тулчейна
+#   CORE  := $(abspath ../ipcam-core)        # where this repository is (submodule)
+#   include $(CORE)/mk/common.mk             # after board.mk and the toolchain flags
 #
-# Проект платы обязан задать до include:
-#   BOARD_MK   путь к своему board.mk (список FEAT_* и BOARD_NAME)
-#   CROSS      префикс тулчейна
-#   HAL_SRC    свои файлы HAL (src/hal/*.c) — реализация include/hal/*.h
-#   PLAT_SRC   свои платформенные модули конвейера (vi, venc, photo, osd-бэкенд, ...)
-#   BUILD, OUT каталоги сборки и готового бинарника
-#   CPPFLAGS   -I на заголовки SDK платформы
-#   LDLIBS     библиотеки платформы
+# The board project must set before the include:
+#   BOARD_MK   path to its board.mk (the FEAT_* list and BOARD_NAME)
+#   CROSS      toolchain prefix
+#   HAL_SRC    own HAL files (src/hal/*.c) — the implementation of include/hal/*.h
+#   PLAT_SRC   own platform modules of the pipeline (vi, venc, photo, osd backend, ...)
+#   BUILD, OUT build directory and ready binary directory
+#   CPPFLAGS   -I for the platform SDK headers
+#   LDLIBS     platform libraries
 #
-# Общий код ничего не знает ни о тулчейне, ни об SDK: он собирается теми же флагами,
-# что и платформенный, и видит только include/ этого репозитория.
+# The common code knows nothing about the toolchain or the SDK: it is built with the same flags
+# as the platform code, and sees only the include/ of this repository.
 
 ifndef BOARD_MK
 $(error не задан BOARD_MK: укажите файл конфигурации платы)
 endif
 include $(BOARD_MK)
 
-# Цель по умолчанию — всегда "all" проекта платы, даже если он объявляет её ПОСЛЕ include:
-# иначе ею станет первое правило отсюда (каталог $(BUILD)), и "make" без аргументов
-# создаст каталог вместо сборки, молча и с видом успеха.
+# The default goal is always the board project's "all", even if it declares it AFTER the include:
+# otherwise the first rule from here would become it (the $(BUILD) directory), and "make" without arguments
+# would create a directory instead of building, silently and looking like success.
 .DEFAULT_GOAL := all
 
 CORE_INC := $(CORE)/include
 CORE_SRC := $(CORE)/src/core
 
-# ---------- из board.mk в -D ----------
-# Каждая FEAT_* попадает в компилятор; выключенная (0) тоже, чтобы #if видел явный 0,
-# а не «не определено» — так опечатка в имени не включит функцию молча.
+# ---------- from board.mk into -D ----------
+# Every FEAT_* goes to the compiler; a disabled one (0) too, so that #if sees an explicit 0
+# and not "undefined" — this way a typo in a name does not silently enable a feature.
 FEATURES := PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT WIFI PHOTO RTSP WEBRTC OSD
 BOARD_DEFS := $(foreach f,$(FEATURES),-DFEAT_$(f)=$(or $(FEAT_$(f)),0)) \
               -DBOARD_NAME='"$(BOARD_NAME)"'
@@ -38,15 +38,15 @@ ifdef VREC_CONF
 BOARD_DEFS += -DVREC_CONF='"$(VREC_CONF)"'
 endif
 ifdef VREC_CONF
-# Файлы PTZ лежат рядом с настройками: туда же их кладёт cgi-bin/api.
+# PTZ files live next to the settings: cgi-bin/api puts them there too.
 BOARD_DEFS += -DPTZ_PRESETS='"$(dir $(VREC_CONF))ptz.conf"' -DPTZ_LAST='"$(dir $(VREC_CONF))ptz.last"'
 endif
 ifdef ZONES_CONF
 BOARD_DEFS += -DZONES_CONF='"$(ZONES_CONF)"'
 endif
 
-# Динамик: где лежат свои звуки и стоковые подсказки платы (сырой A-law, <имя>.g711a). Не задано —
-# speaker.c берёт умолчание и стоковых не ищет.
+# Speaker: where own sounds and the board's stock prompts are (raw A-law, <name>.g711a). If not set —
+# speaker.c takes the default and does not look for stock ones.
 ifdef SPK_SOUNDS
 BOARD_DEFS += -DSPK_SOUNDS='"$(strip $(SPK_SOUNDS))"'
 endif
@@ -56,29 +56,29 @@ endif
 
 CPPFLAGS += -I$(CORE_INC) $(BOARD_DEFS)
 
-# ---------- общие модули ----------
-# Только то, что уже лежит в src/core и собирается. Модули, ещё не отделённые от MPP
-# (zoom), пока живут в проекте платы V851SE и
-# переносятся сюда по одному; см. src/plat-pending/README.md.
+# ---------- common modules ----------
+# Only what already lives in src/core and builds. Modules not yet separated from MPP
+# (zoom) live in the V851SE board project for now and
+# are moved here one by one; see src/plat-pending/README.md.
 #
-# conf собирается всегда: умолчания и таблицу размеров ему даёт плата (board_defaults,
-# board_frame_sizes), поэтому своих констант он не держит — см. include/core/defaults.h.
+# conf is always built: the board gives it the defaults and the size table (board_defaults,
+# board_frame_sizes), so it keeps no constants of its own — see include/core/defaults.h.
 CORE_MODS := vrec pipe record status util json mux ring store event conf
-# Под функцию платы: модуль собирается, только если она есть. Заглушки — в ipcam.h.
+# Per board feature: the module is built only if the feature exists. Stubs are in ipcam.h.
 CORE_MODS += $(if $(filter 1,$(FEAT_PTZ)),ptz)
 CORE_MODS += $(if $(filter 1,$(FEAT_OSD)),osd)
 CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),npu coco)
-# Разбор выхода YOLO зовёт HAL платы. NPU_YOLO := 1 — в board.mk той, у которой сети YOLO.
+# The board HAL calls the YOLO output parser. NPU_YOLO := 1 — in the board.mk of a board with YOLO networks.
 CORE_MODS += $(if $(filter 1,$(FEAT_NPU)),$(if $(filter 1,$(NPU_YOLO)),yolo))
 CORE_MODS += $(if $(filter 1,$(FEAT_SPEAKER)),speaker)
-# Кодер AAC — vo-aacenc (tools/build_aacenc.sh). Его cppflags и .a подключает Makefile платы, как у live555.
+# The AAC encoder is vo-aacenc (tools/build_aacenc.sh). Its cppflags and .a are wired in by the board Makefile, as for live555.
 CORE_MODS += $(if $(filter 1,$(FEAT_AUDIO)),audio)
 CORE_MODS += $(if $(filter 1,$(FEAT_MOTION)),zones)
 CORE_MODS += $(if $(filter 1,$(FEAT_LIGHT)),light)
 CORE_MODS += $(if $(filter 1,$(FEAT_PHOTO)),photo)
 
-# Сетевые модули — отдельными переключателями: их наличие от железа не зависит,
-# но live555 и mbedTLS есть не в каждой сборке.
+# Network modules are separate switches: their presence does not depend on the hardware,
+# but not every build has live555 and mbedTLS.
 CORE_MODS += $(if $(filter 1,$(FEAT_WEBRTC)),webrtc)
 CORE_CXX_MODS := $(if $(filter 1,$(FEAT_RTSP)),rtsp)
 
@@ -89,8 +89,8 @@ PLAT_OBJ := $(addprefix $(BUILD)/,$(notdir $(PLAT_SRC:.c=.o)))
 
 DEPFLAGS = -MMD -MP
 
-# FEAT_* меняют код всех модулей (заглушки в заголовках), а make за флагами не следит: без этой зависимости
-# после включения функции остальные объекты остались бы собранными с её заглушками, и линковка прошла бы молча.
+# FEAT_* change the code of all modules (stubs in the headers), and make does not track flags: without this dependency
+# after enabling a feature the other objects would stay built with its stubs, and linking would succeed silently.
 $(CORE_OBJ) $(HAL_OBJ) $(PLAT_OBJ): $(BOARD_MK)
 
 $(BUILD)/core_%.o: $(CORE_SRC)/%.c | $(BUILD)
@@ -98,13 +98,13 @@ $(BUILD)/core_%.o: $(CORE_SRC)/%.c | $(BUILD)
 $(BUILD)/core_%.o: $(CORE_SRC)/%.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) $(DEPFLAGS) -c $< -o $@
 
-# ---------- версия общего кода ----------
-# Коммит этого репозитория — в "core_version" файла /tmp/vrec.json; "-dirty" — собрано с незакоммиченными
-# правками. Без git или вне репозитория — "unknown": --show-prefix пуст только в корне репозитория, иначе
-# у копии ядра без .git версией стал бы коммит проекта платы.
+# ---------- common code version ----------
+# The commit of this repository goes into "core_version" of /tmp/vrec.json; "-dirty" — built with uncommitted
+# changes. Without git or outside a repository — "unknown": --show-prefix is empty only at the repository root, otherwise
+# for a copy of the core without .git the version would be the commit of the board project.
 CORE_VERSION := $(shell cd '$(CORE)' && p=$$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$$p" ] && \
                         git describe --always --dirty --tags 2>/dev/null || echo unknown)
-# make за версией не следит: файл переписывается, только когда она сменилась, и тянет за собой один status.o.
+# make does not track the version: the file is rewritten only when it changes, and pulls in just status.o.
 $(BUILD)/core_version: FORCE | $(BUILD)
 	@echo '$(CORE_VERSION)' | cmp -s - $@ || echo '$(CORE_VERSION)' > $@
 $(BUILD)/core_status.o: $(BUILD)/core_version
@@ -117,7 +117,7 @@ $(BUILD) $(OUT):
 
 -include $(wildcard $(BUILD)/*.d)
 
-# Что собрано — одной строкой, чтобы в логе сборки было видно конфигурацию платы.
+# What got built, in one line, so that the board configuration is visible in the build log.
 .PHONY: core-info
 core-info:
 	@echo "плата:     $(BOARD_NAME)"

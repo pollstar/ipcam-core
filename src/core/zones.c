@@ -1,29 +1,29 @@
-/* Контроль зон (ROADMAP_SD 5.15): движение и люди в заданных многоугольниках кадра.
+/* Zone monitoring (ROADMAP_SD 5.15): motion and people in given polygons of the frame.
  *
- * Зоны — в ZONES_CONF (custom/app/zones.conf, пишет HTTP API, формат — zones_parse ниже). Точки — в % кадра
- * сенсора без зума, как маски приватности (osd.c) и кадр NPU. Файл перечитывается на ходу (по mtime, раз в секунду).
+ * Zones are in ZONES_CONF (custom/app/zones.conf, written by the HTTP API, format — zones_parse below). Points are in % of the
+ * sensor frame without zoom, like privacy masks (osd.c) and the NPU frame. The file is reread on the fly (by mtime, once a second).
  *
- * Движение — карта от hal_motion (record_thread() в record.c): кадр делится на сетку
- * MS_COLS × MS_ROWS, в каждой ячейке — уровень движения 0..5, который выставила платформа
- * (на V851SE — по счётчикам макроблоков MotionSearch кодера, на ST426 — по bgm.ko). Здесь
- * уровни только сравниваются с чувствительностью зоны. Ячейка входит в зону, если её центр
- * (через кроп зума — в кадре без зума) внутри многоугольника.
+ * Motion — a map from hal_motion (record_thread() in record.c): the frame is divided into a grid of
+ * MS_COLS × MS_ROWS, each cell has a motion level 0..5 set by the platform
+ * (on V851SE — from the encoder's MotionSearch macroblock counters, on ST426 — from bgm.ko). Here
+ * the levels are only compared with the zone sensitivity. A cell belongs to a zone if its centre
+ * (through the zoom crop — in the frame without zoom) is inside the polygon.
  *
- * Люди — рамки NPU (npu.c → zones_boxes): человек в зоне, если внутри точка «ноги» (середина нижней стороны рамки).
- * Рамка у нижнего края кадра обрезана — ноги ниже кадра: точка берётся на FEET_MAX, иначе она лежала бы на границе зоны,
- * нарисованной до низа, и человек вплотную к камере в неё не попадал бы.
+ * People — NPU boxes (npu.c → zones_boxes): a person is in a zone if the "feet" point (middle of the box's bottom side) is inside.
+ * A box at the bottom edge of the frame is clipped — the feet are below the frame: the point is taken at FEET_MAX, otherwise it would lie on the border of a zone
+ * drawn down to the bottom, and a person right next to the camera would not fall into it.
  *
- * Событие зоны: срабатывание (по режиму: motion — в зоне движутся не меньше need ячеек min_frames кадров подряд;
- * person — в зоне человек; motion+person — человек и движение не старше BOTH_WINDOW) начинает событие, если
- * после конца прошлого прошло cooldown с; конец — через hold с без срабатываний. В начале — строка в логе, фото
- * (photo=1), запись по событию (rec_mode=2, event.c), запись в EVENTS_JSON; в конце — строка в логе.
+ * Zone event: a trigger (by mode: motion — at least need cells move in the zone for min_frames frames in a row;
+ * person — a person in the zone; motion+person — a person and motion not older than BOTH_WINDOW) starts an event if
+ * cooldown s have passed since the end of the previous one; it ends after hold s without triggers. At the start — a log line, a photo
+ * (photo=1), event recording (rec_mode=2, event.c), an entry in EVENTS_JSON; at the end — a log line.
  *
- * Детектор глушится, пока кадр меняется сам (zones_mute): старт конвейера, ход PTZ и PTZ_GRACE после, шаги зума,
- * переключение ламп и профиля ISP. Зона основного сенсора с @pan,tilt едет за сценой при повороте головы:
- * сдвиг — (положение − at) × kx, ky (ptz_pan_shift, ptz_tilt_shift в vrec.conf, замер 2026-11-19). Ход PTZ глушит оба сенсора — моторы трясут корпус, и gun тоже видит сдвиг. Зона основного сенсора с пресетом PTZ (1..8) действует, только когда голова
- * стоит в этом пресете (и на его ступени зума), иначе выключена.
+ * The detector is muted while the picture changes by itself (zones_mute): pipeline start, PTZ travel and PTZ_GRACE after it, zoom steps,
+ * lamp and ISP profile switching. A main sensor zone with @pan,tilt moves with the scene when the head turns:
+ * shift — (position − at) × kx, ky (ptz_pan_shift, ptz_tilt_shift in vrec.conf, measured 2026-11-19). PTZ travel mutes both sensors — the motors shake the body and gun sees the shift too. A main sensor zone with a PTZ preset (1..8) is active only while the head
+ * stands at that preset (and at its zoom step), otherwise it is off.
  *
- * Состояние — ZONES_JSON раз в WRITE_SEC: сетка (уровень движения каждой ячейки), кроп зума, зоны.
+ * State — ZONES_JSON once every WRITE_SEC: grid (motion level of each cell), zoom crop, zones.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -43,51 +43,51 @@
 #define ZONE_NAME 48
 #define EVENTS_MAX 50
 #define CELLS (MS_COLS * MS_ROWS)
-#define PERSON_HOLD 1.5                 /* с: человек «в зоне» после прогона NPU, где его ноги были в ней */
-#define FEET_MAX 0.97f                  /* точка «ноги» не ниже этой доли кадра сенсора */
-#define MOTION_FRESH 0.5                /* с: движение (min_frames подряд) считается текущим */
-#define BOTH_WINDOW 2.0                 /* motion+person: движение не старше */
-#define PTZ_GRACE 3.0                   /* с после хода PTZ */
-#define START_MUTE 3.0                  /* с после первого кадра конвейера: AE, баланс белого */
+#define PERSON_HOLD 1.5                 /* s: a person is "in the zone" after an NPU run where their feet were in it */
+#define FEET_MAX 0.97f                  /* the "feet" point no lower than this fraction of the sensor frame */
+#define MOTION_FRESH 0.5                /* s: motion (min_frames in a row) counts as current */
+#define BOTH_WINDOW 2.0                 /* motion+person: motion no older than */
+#define PTZ_GRACE 3.0                   /* s after PTZ travel */
+#define START_MUTE 3.0                  /* s after the first pipeline frame: AE, white balance */
 #define WRITE_SEC 0.5
-#define PRESET_TOL 2                    /* шагов: голова «в пресете» */
+#define PRESET_TOL 2                    /* steps: head is "at the preset" */
 #define ZONES_JSON "/tmp/vrec.zones.json"
 #define EVENTS_JSON "/tmp/vrec.events.json"
-#define ONVIF_EV_DIR "/tmp/onvif/events" /* 5.38: файл-флаг есть — событие ONVIF идёт (custom/onvif.sh, onvif_notify_server) */
+#define ONVIF_EV_DIR "/tmp/onvif/events" /* 5.38: flag file present — ONVIF event is active (custom/onvif.sh, onvif_notify_server) */
 
 enum { Z_MOTION, Z_PERSON, Z_BOTH };
 static const char *const mode_name[] = { "motion", "person", "motion+person" };
 static const char *const src_name[] = { "main", "gun" };
 
-/* Чувствительность 1..5: пороги долей (%) intra+large_mv, intra+large+small, large_sad и ячеек в зоне по умолчанию.
- * 3 — пороги кодера (sample_MotionDetect). */
-/* Сколько ячеек зоны должно шевелиться при каждой чувствительности (1..5).
- * Пороги, по которым ячейка получает уровень, — в HAL: платформа мерит в своих единицах
- * (MotionSearch кодера, bgm.ko), сравнивать их между платформами нельзя. */
+/* Sensitivity 1..5: thresholds of shares (%) intra+large_mv, intra+large+small, large_sad and the default cells in a zone.
+ * 3 — the encoder thresholds (sample_MotionDetect). */
+/* How many cells of a zone must move at each sensitivity (1..5).
+ * The thresholds by which a cell gets its level are in the HAL: the platform measures in its own units
+ * (encoder MotionSearch, bgm.ko), they cannot be compared across platforms. */
 static const struct { int cells; } SENS[5] = { { 3 }, { 2 }, { 2 }, { 1 }, { 1 } };
 
 struct zone {
     int src, on, mode, sens, preset;
     int np;
-    float px[ZONE_PTS], py[ZONE_PTS];   /* доли кадра без зума при положении головы at_pan, at_tilt */
-    float ex[ZONE_PTS], ey[ZONE_PTS];   /* то же сейчас: сдвинуто вслед за сценой (поворот головы) */
-    int at, at_pan, at_tilt;            /* at — положение, при котором нарисована (только main с PTZ) */
-    float ox, oy;                       /* сдвиг ex - px */
+    float px[ZONE_PTS], py[ZONE_PTS];   /* fractions of the frame without zoom at head position at_pan, at_tilt */
+    float ex[ZONE_PTS], ey[ZONE_PTS];   /* the same now: shifted following the scene (head turn) */
+    int at, at_pan, at_tilt;            /* at — position at which it was drawn (only main with PTZ) */
+    float ox, oy;                       /* shift ex - px */
     char name[ZONE_NAME];
-    /* пресет из ptz.conf */
+    /* preset from ptz.conf */
     int p_ok, p_pan, p_tilt, p_zoom;
-    /* состояние */
-    unsigned char in[CELLS];            /* ячейки сетки внутри зоны при текущем кропе */
+    /* state */
+    unsigned char in[CELLS];            /* grid cells inside the zone at the current crop */
     int ncell, cells, run, valid, warned;
     double motion_t, person_t, trig_t, start_t, end_t, seen_t;
-    int active, peak, person, supp_on, ev;   /* ev — индекс события в кольце, -1 — нет */
+    int active, peak, person, supp_on, ev;   /* ev — event index in the ring, -1 — none */
     unsigned long count, suppressed;
 };
 
 struct event {
     unsigned id;
     int zone, src, peak, person, active;
-    time_t wall;                        /* начало, время на часах */
+    time_t wall;                        /* start, wall clock time */
     double start, dur;
     char name[ZONE_NAME];
     char photo[160];
@@ -95,35 +95,35 @@ struct event {
 
 static struct {
     pthread_mutex_t mtx;
-    int on;                             /* zones_start прошёл */
+    int on;                             /* zones_start done */
     struct zone z[ZONES_MAX];
     int nz;
     int min_frames, hold, cooldown, photo, min_cells;
-    char error[160];                    /* ошибка zones.conf */
+    char error[160];                    /* zones.conf error */
     time_t conf_mtime, ptz_mtime;
     off_t conf_size;
-    int conf_seen;                      /* файл был (0 — нет файла) */
-    float view[2][4];                   /* кроп кодера в долях кадра без зума */
-    float sens_fr[2][4];                /* кадр текущего сенсора (NPU) в долях кадра без зума */
+    int conf_seen;                      /* the file existed (0 — no file) */
+    float view[2][4];                   /* encoder crop in fractions of the frame without zoom */
+    float sens_fr[2][4];                /* frame of the current sensor (NPU) in fractions of the frame without zoom */
     int geom_dirty;
-    unsigned char lv[2][CELLS];         /* уровень движения ячейки: 0 — нет, 1..5 — видно уже с этой чувствительности */
+    unsigned char lv[2][CELLS];         /* motion level of a cell: 0 — none, 1..5 — visible starting from this sensitivity */
     double frame_t[2], mute_until[2];
     int started[2];
     struct event ev[EVENTS_MAX];
-    int ev_head, ev_n;                  /* кольцо: ev_head — следующий слот */
+    int ev_head, ev_n;                  /* ring: ev_head — next slot */
     unsigned ev_id;
     int ev_dirty;
     double write_t, check_t;
     const char *conf, *presets;
     int rec_mode;
-    float kx, ky;                       /* сдвиг сцены в кадре на шаг pan / tilt, доли кадра; 0 — зоны не едут */
-    int pos_ok, pan, tilt;              /* последнее положение головы, когда она стояла */
+    float kx, ky;                       /* scene shift in the frame per pan / tilt step, frame fractions; 0 — zones do not move */
+    int pos_ok, pan, tilt;              /* last head position when it was standing still */
 } zs = {
     .mtx = PTHREAD_MUTEX_INITIALIZER, .min_frames = 2, .hold = 5, .cooldown = 10, .photo = 1,
     .view = { { 0, 0, 1, 1 }, { 0, 0, 1, 1 } }, .sens_fr = { { 0, 0, 1, 1 }, { 0, 0, 1, 1 } },
 };
 
-/* ---------- файл зон ---------- */
+/* ---------- zone file ---------- */
 
 static int inside(const struct zone *z, float x, float y)
 {
@@ -136,8 +136,8 @@ static int inside(const struct zone *z, float x, float y)
     return c;
 }
 
-/* Зона вслед за сценой: голова повернулась от at_pan, at_tilt — многоугольник сдвигается на столько же долей
- * кадра (линейно: дисторсия объектива у краёв не учитывается). Под zs.mtx. 1 — сдвиг изменился. */
+/* Zone following the scene: the head turned away from at_pan, at_tilt — the polygon shifts by the same number of frame
+ * fractions (linearly: lens distortion at the edges is ignored). Under zs.mtx. 1 — shift changed. */
 static int zone_follow(struct zone *z)
 {
     float ox = 0, oy = 0;
@@ -176,7 +176,7 @@ static int parse_int(const char *s, int lo, int hi, int *v)
     return 0;
 }
 
-/* «x,y;x,y;...» в % → доли. */
+/* "x,y;x,y;..." in % → fractions. */
 static int parse_points(char *s, struct zone *z)
 {
     char *save = NULL, *t;
@@ -198,16 +198,16 @@ static int parse_points(char *s, struct zone *z)
     return z->np >= 3 ? 0 : -1;
 }
 
-/* Разбор zones.conf. Строки (# — комментарий):
- *   min_frames N   1..25    кадров подряд с движением в зоне
- *   hold N         1..600   с без срабатываний — конец события
- *   cooldown N     0..3600  с после конца события, пока новое в этой зоне не начинается
- *   photo 0|1               фото в начале события
- *   min_cells N    0..144   ячеек с движением в зоне; 0 — по чувствительности зоны
- *   zone <main|gun> <on 0|1> <motion|person|motion+person> <чувствительность 1..5> <пресет 0..8> [@pan,tilt] <x,y;x,y;...> [имя]
- * Точки — % кадра без зума, 3..8 точек; @pan,tilt (только main) — положение головы в шагах, при котором они заданы:
- * при повороте зона едет вслед за сценой (zone_follow), без него стоит на месте кадра; имя — до 47 байт UTF-8 без " \ { }. Зон — до 8.
- * Итог — 0; иначе -1 и err. */
+/* Parsing zones.conf. Lines (# — comment):
+ *   min_frames N   1..25    frames in a row with motion in the zone
+ *   hold N         1..600   s without triggers — end of the event
+ *   cooldown N     0..3600  s after the end of an event during which no new one starts in this zone
+ *   photo 0|1               photo at the start of an event
+ *   min_cells N    0..144   cells with motion in the zone; 0 — by the zone sensitivity
+ *   zone <main|gun> <on 0|1> <motion|person|motion+person> <sensitivity 1..5> <preset 0..8> [@pan,tilt] <x,y;x,y;...> [name]
+ * Points — % of the frame without zoom, 3..8 points; @pan,tilt (main only) — head position in steps at which they are given:
+ * on a turn the zone moves with the scene (zone_follow), without it it stays put in the frame; name — up to 47 UTF-8 bytes without " \ { }. Up to 8 zones.
+ * Result — 0; otherwise -1 and err. */
 static int zones_parse(FILE *f, struct zone *z, int *nz, int set[5], char *err, size_t elen)
 {
     char line[512];
@@ -219,7 +219,7 @@ static int zones_parse(FILE *f, struct zone *z, int *nz, int set[5], char *err, 
         int iv;
 
         ln++;
-        if (!strchr(line, '\n') && strlen(line) == sizeof(line) - 1) {  /* иначе хвост разобрался бы как строка */
+        if (!strchr(line, '\n') && strlen(line) == sizeof(line) - 1) {  /* otherwise the tail would be parsed as a line */
             snprintf(err, elen, "line %d: longer than %d bytes", ln, (int)sizeof(line) - 2);
             return -1;
         }
@@ -253,7 +253,7 @@ static int zones_parse(FILE *f, struct zone *z, int *nz, int set[5], char *err, 
             char *f_pre = strtok_r(NULL, " \t", &save), *f_pts = strtok_r(NULL, " \t", &save), *f_at = NULL;
             char *f_name;
 
-            if (f_pts && f_pts[0] == '@') {     /* @pan,tilt — положение головы, при котором зона нарисована */
+            if (f_pts && f_pts[0] == '@') {     /* @pan,tilt — head position at which the zone was drawn */
                 f_at = f_pts + 1;
                 f_pts = strtok_r(NULL, " \t", &save);
             }
@@ -330,7 +330,7 @@ static int zones_parse(FILE *f, struct zone *z, int *nz, int set[5], char *err, 
             (*nz)++;
         }
     }
-    if (ferror(f)) {                    /* не конец файла: остаток зон не прочитан */
+    if (ferror(f)) {                    /* not end of file: the remaining zones were not read */
         snprintf(err, elen, "read error: %s", strerror(errno));
         return -1;
     }
@@ -365,14 +365,14 @@ static void zone_json(struct json *j, const struct zone *z)
     json_end(j);
 }
 
-/* vrec -Z <файл>: проверить и напечатать зоны JSON ({"zones":[...],...} или {"error":"..."}). Код — 0 или 1. */
+/* vrec -Z <file>: check and print zones JSON ({"zones":[...],...} or {"error":"..."}). Exit code — 0 or 1. */
 int zones_check(const char *path)
 {
     static struct zone z[ZONES_MAX];
     int nz, set[5] = { 2, 5, 10, 1, 0 };
     char err[200] = "";
     FILE *f = fopen(path, "r");
-    int e = errno;                      /* до первой записи в stdout: она может сменить errno */
+    int e = errno;                      /* before the first write to stdout: it may change errno */
     struct json j;
 
     json_open(&j, stdout);
@@ -380,14 +380,14 @@ int zones_check(const char *path)
     if (!f) {
         if (e != ENOENT)
             snprintf(err, sizeof(err), "%s", strerror(e));
-        nz = 0;                         /* нет файла — зон нет */
+        nz = 0;                         /* no file — no zones */
     } else {
         if (zones_parse(f, z, &nz, set, err, sizeof(err)) && !err[0])
             snprintf(err, sizeof(err), "bad zones file");
         fclose(f);
     }
     if (err[0]) {
-        if (!f) {                       /* "<путь>: <причина>" — путь целиком, без буфера */
+        if (!f) {                       /* "<path>: <reason>" — whole path, no buffer */
             FILE *o = json_raw(&j, "error");
             const char *p;
 
@@ -424,7 +424,7 @@ int zones_check(const char *path)
     return 0;
 }
 
-/* Пресеты PTZ: строки «<слот> <pan> <tilt> <zoom> <имя>» (cgi-bin/api). Под zs.mtx. */
+/* PTZ presets: lines "<slot> <pan> <tilt> <zoom> <name>" (cgi-bin/api). Under zs.mtx. */
 static void presets_load(void)
 {
     FILE *f = zs.presets ? fopen(zs.presets, "r") : NULL;
@@ -450,7 +450,7 @@ static void presets_load(void)
     fclose(f);
 }
 
-/* Ячейки внутри зон при текущем кропе. Под zs.mtx. */
+/* Cells inside zones at the current crop. Under zs.mtx. */
 static void cells_map(void)
 {
     for (int i = 0; i < zs.nz; i++) {
@@ -470,7 +470,7 @@ static void cells_map(void)
 
 static void event_end(struct zone *z, double t);
 
-/* Перечитать zones.conf. Под zs.mtx. Состояние зон сбрасывается (события, что шли, закрываются). */
+/* Reread zones.conf. Under zs.mtx. Zone state is reset (ongoing events are closed). */
 static void conf_load(void)
 {
     static struct zone nzn[ZONES_MAX];
@@ -515,18 +515,18 @@ static void conf_load(void)
     }
 }
 
-/* ---------- события ---------- */
+/* ---------- events ---------- */
 
-/* ONVIF (5.38): onvif_notify_server следит за каталогом (inotify) и шлёт подписчикам событие по появлению
- * и исчезновению файла. motion — идёт событие хоть одной зоны, person — в таком событии был человек.
- * Каталога нет (ONVIF выключен) — open и unlink молча не срабатывают. */
+/* ONVIF (5.38): onvif_notify_server watches the directory (inotify) and sends subscribers an event when
+ * the file appears and disappears. motion — an event of at least one zone is active, person — such an event had a person.
+ * No directory (ONVIF off) — open and unlink silently do nothing. */
 static void onvif_flag(const char *name, int on)
 {
     char p[64];
 
     snprintf(p, sizeof(p), ONVIF_EV_DIR "/%s", name);
     if (on) {
-        int fd = open(p, O_WRONLY | O_CREAT, 0644);    /* файл уже есть — нового события не будет */
+        int fd = open(p, O_WRONLY | O_CREAT, 0644);    /* the file already exists — there will be no new event */
 
         if (fd >= 0)
             close(fd);
@@ -565,7 +565,7 @@ static void events_write(void)
     json_open(&j, f);
     json_obj(&j, NULL);
     json_arr(&j, "events");
-    for (int k = 0; k < zs.ev_n; k++) {    /* новые сначала */
+    for (int k = 0; k < zs.ev_n; k++) {    /* newest first */
         const struct event *e = &zs.ev[(zs.ev_head - 1 - k + EVENTS_MAX) % EVENTS_MAX];
 
         json_obj(&j, NULL);
@@ -588,7 +588,7 @@ static void events_write(void)
         zs.ev_dirty = 0;
         return;
     }
-fail:                                   /* ev_dirty остаётся: следующий проход запишет снова */
+fail:                                   /* ev_dirty stays: the next pass writes again */
     if (msg_due(&wr_log, 10))
         msg("zones: cannot write %s (through .tmp): %s", EVENTS_JSON, strerror(errno));
 }
@@ -612,7 +612,7 @@ static void event_start(struct zone *z, double t)
     zs.ev_head = (zs.ev_head + 1) % EVENTS_MAX;
     if (zs.ev_n < EVENTS_MAX)
         zs.ev_n++;
-    for (int i = 0; i < zs.nz; i++)         /* слот, на который смотрела другая зона, занят новым */
+    for (int i = 0; i < zs.nz; i++)         /* the slot another zone was looking at is taken by a new one */
         if (&zs.z[i] != z && zs.z[i].ev == z->ev)
             zs.z[i].ev = -1;
     z->active = 1;
@@ -648,7 +648,7 @@ static void event_end(struct zone *z, double t)
     z->ev = -1;
 }
 
-/* Срабатывание и таймеры зоны на момент t. Под zs.mtx. */
+/* Zone trigger and timers at moment t. Under zs.mtx. */
 static void zone_eval(struct zone *z, double t)
 {
     int mot = t - z->motion_t <= MOTION_FRESH, per = t - z->person_t <= PERSON_HOLD, trig;
@@ -668,7 +668,7 @@ static void zone_eval(struct zone *z, double t)
                 zs.ev[z->ev].person = 1;
                 zs.ev_dirty = 1;
             }
-            if (t - z->seen_t >= 0.5) {     /* запись по событию (rec_mode=2): продлить */
+            if (t - z->seen_t >= 0.5) {     /* event recording (rec_mode=2): extend */
                 vrec_zone_seen(z->src);
                 z->seen_t = t;
             }
@@ -687,7 +687,7 @@ static void zone_eval(struct zone *z, double t)
         event_end(z, t);
 }
 
-/* ---------- вход: кодер, NPU, глушение ---------- */
+/* ---------- input: encoder, NPU, muting ---------- */
 
 void zones_motion(int src, const unsigned char *cells, int cols, int rows)
 {
@@ -703,7 +703,7 @@ void zones_motion(int src, const unsigned char *cells, int cols, int rows)
         if (zs.mute_until[src] < t + START_MUTE)
             zs.mute_until[src] = t + START_MUTE;
     }
-    if (ptz_moving())                       /* моторы трясут весь корпус: gun тоже видит «движение» (2026-11-19) */
+    if (ptz_moving())                       /* the motors shake the whole body: gun sees "motion" too (2026-11-19) */
         for (int i = 0; i < 2; i++)
             if (zs.mute_until[i] < t + PTZ_GRACE)
                 zs.mute_until[i] = t + PTZ_GRACE;
@@ -711,7 +711,7 @@ void zones_motion(int src, const unsigned char *cells, int cols, int rows)
         cells_map();
     zs.frame_t[src] = t;
     for (int c = 0; c < CELLS; c++)
-        zs.lv[src][c] = c < n ? cells[c] : 0;   /* уровень 0..5 уже выставил HAL */
+        zs.lv[src][c] = c < n ? cells[c] : 0;   /* level 0..5 already set by the HAL */
     muted = t < zs.mute_until[src];
     for (int i = 0; i < zs.nz; i++) {
         struct zone *z = &zs.z[i];
@@ -744,7 +744,7 @@ void zones_boxes(int src, const float (*r)[4], int n)
     if (t >= zs.mute_until[src]) {
         const float *s = zs.sens_fr[src];
 
-        for (int b = 0; b < n; b++) {       /* ноги: середина нижней стороны → кадр без зума */
+        for (int b = 0; b < n; b++) {       /* feet: middle of the bottom side → frame without zoom */
             float x = s[0] + (r[b][0] + r[b][2]) / 2 * (s[2] - s[0]), fy = r[b][3] < FEET_MAX ? r[b][3] : FEET_MAX,
                   y = s[1] + fy * (s[3] - s[1]);
 
@@ -784,7 +784,7 @@ void zones_geom(int src, const float view[4], const float sensor[4])
 void zones_photo_done(int src, const char *path)
 {
     pthread_mutex_lock(&zs.mtx);
-    for (int k = 0; k < zs.ev_n; k++) {     /* последнее событие этого сенсора без фото */
+    for (int k = 0; k < zs.ev_n; k++) {     /* last event of this sensor without a photo */
         struct event *e = &zs.ev[(zs.ev_head - 1 - k + EVENTS_MAX) % EVENTS_MAX];
 
         if (e->src == src) {
@@ -823,7 +823,7 @@ int zones_active(int src)
     return a;
 }
 
-/* ---------- главный поток ---------- */
+/* ---------- main thread ---------- */
 
 static void state_write(double t)
 {
@@ -856,7 +856,7 @@ static void state_write(double t)
     for (int s = 0; s < 2; s++) {
         char lv[CELLS + 1];
 
-        if (t - zs.frame_t[s] > 2) {        /* кадров с MotionSearch нет (конвейер не идёт) */
+        if (t - zs.frame_t[s] > 2) {        /* no frames with MotionSearch (pipeline not running) */
             json_null(&j, src_name[s]);
             continue;
         }
@@ -866,7 +866,7 @@ static void state_write(double t)
         for (int c = 0; c < 4; c++)
             json_num(&j, NULL, zs.view[s][c], 4);
         json_arr_end(&j);
-        for (int c = 0; c < CELLS; c++)     /* уровень движения ячейки — цифра */
+        for (int c = 0; c < CELLS; c++)     /* cell motion level — a digit */
             lv[c] = '0' + zs.lv[s][c];
         lv[CELLS] = '\0';
         json_str_kv(&j, "lv", lv);
@@ -902,7 +902,7 @@ static void state_write(double t)
     file_commit(f, ZONES_JSON ".tmp", ZONES_JSON);
 }
 
-/* Раз в 200 мс (главный поток vrec): файл зон, пресеты, действует ли зона, таймеры, файлы состояния. */
+/* Every 200 ms (vrec main thread): zone file, presets, whether a zone is active, timers, state files. */
 void zones_tick(void)
 {
     double t = now_sec();
@@ -929,7 +929,7 @@ void zones_tick(void)
     }
     still = ptz_pos(&pan, &tilt);
     grade = vrec_zoom_grade();
-    if (still && (!zs.pos_ok || pan != zs.pan || tilt != zs.tilt)) {   /* голова встала в новом месте: зоны — за сценой */
+    if (still && (!zs.pos_ok || pan != zs.pan || tilt != zs.tilt)) {   /* the head stopped at a new place: zones follow the scene */
         int moved = 0;
 
         zs.pos_ok = 1;

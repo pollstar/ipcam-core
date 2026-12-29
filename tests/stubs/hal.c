@@ -1,6 +1,6 @@
 /*
- * Заглушки HAL для make check: весь контракт include/hal без железа. Заголовки подключены, поэтому
- * сменившаяся сигнатура валит сборку здесь, а новый вызов без заглушки — линковку. Кадров нет.
+ * HAL stubs for make check: the whole include/hal contract without hardware. The headers are included, so
+ * a changed signature breaks the build here, and a new call without a stub breaks linking. There are no frames.
  */
 #include <string.h>
 
@@ -13,7 +13,7 @@
 #include "hal/hal_ptz.h"
 #include "hal/hal_video.h"
 
-/* ---------- видео ---------- */
+/* ---------- video ---------- */
 
 int hal_video_init(void) { return 0; }
 void hal_video_deinit(void) {}
@@ -34,7 +34,7 @@ void hal_video_json(struct json *j) { json_obj(j, "sensor"); json_end(j); }
 int hal_snap_get(struct pipe *p, int width, int quality, struct hal_snap *s) { return -1; }
 void hal_snap_release(struct pipe *p, struct hal_snap *s) {}
 
-/* ---------- звук ---------- */
+/* ---------- audio ---------- */
 
 int hal_ai_start(const struct hal_audio_cfg *c) { return -1; }
 void hal_ai_stop(void) {}
@@ -47,7 +47,7 @@ int hal_ao_send(const void *data, unsigned len) { return -1; }
 int hal_ao_volume(int percent) { return -1; }
 int hal_ao_drain(void) { return 0; }
 
-/* ---------- свет ---------- */
+/* ---------- light ---------- */
 
 int hal_light_init(void) { return 0; }
 void hal_light_deinit(void) {}
@@ -57,13 +57,13 @@ int hal_white_led(int percent) { return 0; }
 int hal_light_sensor(int *value) { return -1; }
 int hal_light_sensor_sat(void) { return 4095; }
 
-/* ---------- движение ---------- */
+/* ---------- motion ---------- */
 
 int hal_motion_enable(struct pipe *p) { return 0; }
 void hal_motion_disable(struct pipe *p) {}
 int hal_motion_poll(struct pipe *p, struct hal_motion_map *m) { return 0; }
 
-/* ---------- нейроускоритель ---------- */
+/* ---------- neural accelerator ---------- */
 
 int hal_npu_init(const char *model_path) { return -1; }
 void hal_npu_deinit(void) {}
@@ -79,7 +79,7 @@ int hal_npu_run(struct pipe *p, float thr, const unsigned char *on, struct hal_n
 int hal_npu_frame(struct pipe *p, FILE *f) { return -1; }
 void hal_npu_release(struct pipe *p) {}
 
-/* ---------- наложение ---------- */
+/* ---------- overlay ---------- */
 
 int hal_overlay_create(int target, int chn, int x, int y, int w, int h) { return -1; }
 int hal_overlay_update(int handle, const uint16_t *argb1555, int w, int h) { return -1; }
@@ -89,7 +89,7 @@ void hal_overlay_forget(int handle) {}
 int hal_mask_set(int chn, const int *rects, int n) { return -1; }
 int hal_box_set(int target, int chn, const int *rects, int n, int thick) { return -1; }
 
-/* ---------- моторы ---------- */
+/* ---------- motors ---------- */
 
 int hal_ptz_init(const struct hal_ptz_cfg *c) { return -1; }
 void hal_ptz_deinit(void) {}

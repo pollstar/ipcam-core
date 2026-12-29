@@ -1,107 +1,107 @@
-# etc/net.conf — настройки сети и времени, читает start.sh (shell, строки KEY=value).
-# Файл необязателен: без него MAC из env U-Boot (ethaddr), DHCP, MTU 1500, время auto (NTP pool.ntp.org, без
-# интернета — из HTTP шлюза), TZ UTC.
+# etc/net.conf — network and time settings, read by start.sh (shell, KEY=value lines).
+# The file is optional: without it MAC from U-Boot env (ethaddr), DHCP, MTU 1500, time auto (NTP pool.ntp.org, without
+# internet — from the gateway's HTTP), TZ UTC.
 
-# MAC eth0. Пусто — взять ethaddr из env U-Boot (fw_printenv), если и там нет — оставить случайный от ядра.
+# eth0 MAC. Empty — take ethaddr from U-Boot env (fw_printenv), if it is not there either, keep the random one from the kernel.
 MAC=
 
-# dhcp или static
+# dhcp or static
 MODE=dhcp
 
-# Имя системы (hostname) и для роутера (udhcpc -x hostname:, видно в списке клиентов). Пусто — не задавать.
+# System name (hostname), also for the router (udhcpc -x hostname:, visible in the client list). Empty — do not set.
 HOSTNAME=ipcam
 
-# mDNS (svc/mdns.sh): 1 — камера отвечает на <HOSTNAME>.local и объявляет службы
-# (http, rtsp, ssh) для DNS-SD. 0 — выключено.
+# mDNS (svc/mdns.sh): 1 — the camera answers to <HOSTNAME>.local and announces services
+# (http, rtsp, ssh) for DNS-SD. 0 — disabled.
 MDNS=1
-# 1 — каждый ответ mDNS ещё и напрямую (unicast) тому, кто спросил: нужно, если роутер не пропускает multicast
-# из кабеля в Wi-Fi (тогда с ноутбука по Wi-Fi имя .local не находится). 0 — только multicast, как в стандарте.
+# 1 — every mDNS reply also goes directly (unicast) to whoever asked: needed if the router does not pass multicast
+# from the cable to Wi-Fi (then the .local name is not found from a laptop on Wi-Fi). 0 — multicast only, as in the standard.
 MDNS_UNICAST=1
 
-# HTTPS (svc/https.sh): lighttpd на этом порту перед httpd, самоподписанный сертификат во флеше
-# каталоге, который переживает замену карты. Нужен домофону: браузер даёт микрофон только по HTTPS. Пусто или 0 — выключен.
+# HTTPS (svc/https.sh): lighttpd on this port in front of httpd, self-signed certificate in a flash
+# directory that survives an SD card replacement. Needed for the intercom: the browser gives the microphone only over HTTPS. Empty or 0 — off.
 HTTPS_PORT=443
 
-# ONVIF (svc/onvif.sh): камеру находят и подключают NVR, Home Assistant, Frigate, ONVIF Device
-# Manager. 1 — включён: WS-Discovery и службы http://<адрес>:<ONVIF_PORT>/onvif/device_service. Меняется и с
-# web-страницы (вкладка «Сеть»).
+# ONVIF (svc/onvif.sh): the camera is found and connected by NVRs, Home Assistant, Frigate, ONVIF Device
+# Manager. 1 — enabled: WS-Discovery and services at http://<address>:<ONVIF_PORT>/onvif/device_service. Also changed from
+# the web page ("Network" tab).
 ONVIF=1
 ONVIF_PORT=8899
-# Логин и пароль для клиентов ONVIF. Пароль хранится здесь открытым текстом (так устроена проверка ONVIF);
-# пусто — без проверки: адреса потоков, поворот и перезагрузка доступны всем в сети.
+# Login and password for ONVIF clients. The password is stored here in plain text (that is how ONVIF authentication works);
+# empty — no authentication: stream addresses, pan-tilt and reboot are available to everyone on the network.
 ONVIF_USER=admin
 ONVIF_PASS=
-# 1 — события ONVIF: движение и человек в зонах (вкладка «Зоны») — датчики в Home Assistant, запись по событию в NVR.
+# 1 — ONVIF events: motion and person in zones ("Zones" tab) — sensors in Home Assistant, event recording in an NVR.
 ONVIF_EVENTS=1
 
-# MQTT (svc/mqtt.sh): камера подключается к брокеру, публикует состояние и события зон,
-# принимает команды (подсветка, пресеты PTZ, сирена, фото, режим записи, перезагрузка). 1 — включён; нужен MQTT_HOST.
-# Меняется и с web-страницы (вкладка «Сеть»). Темы — в шапке svc/mqtt.sh.
+# MQTT (svc/mqtt.sh): the camera connects to a broker, publishes state and zone events,
+# accepts commands (illumination, PTZ presets, siren, photo, recording mode, reboot). 1 — enabled; MQTT_HOST is required.
+# Also changed from the web page ("Network" tab). Topics are listed in the header of svc/mqtt.sh.
 MQTT=0
-# Брокер: имя или адрес IPv4 и порт. Без TLS — брокер в своей сети.
+# Broker: name or IPv4 address and port. No TLS — the broker is on your own network.
 MQTT_HOST=
 MQTT_PORT=1883
-# Логин и пароль у брокера (пароль здесь открытым текстом); пусто — без них.
+# Login and password at the broker (the password is in plain text here); empty — none.
 MQTT_USER=
 MQTT_PASS=
-# Начало всех тем: <MQTT_PREFIX>/status, <MQTT_PREFIX>/state, ... Пусто — HOSTNAME.
+# Prefix of all topics: <MQTT_PREFIX>/status, <MQTT_PREFIX>/state, ... Empty — HOSTNAME.
 MQTT_PREFIX=
-# 1 — автообнаружение в Home Assistant (MQTT discovery): камера сама появляется устройством с датчиками зон,
-# выбором подсветки, кнопками пресетов. MQTT_HA_PREFIX — префикс discovery в HA (по умолчанию homeassistant).
+# 1 — auto discovery in Home Assistant (MQTT discovery): the camera appears by itself as a device with zone sensors,
+# illumination selection, preset buttons. MQTT_HA_PREFIX — discovery prefix in HA (default homeassistant).
 MQTT_HA=1
 
-# Пусто — оставить как есть.
+# Empty — leave as is.
 MTU=1500
 
-# Только для MODE=static
+# Only for MODE=static
 IP=192.168.0.222
 NETMASK=255.255.255.0
 GATEWAY=192.168.0.1
 DNS="192.168.0.1"
 
-# Wi-Fi (svc/wifi.sh). Меняется и с web-страницы (вкладка «Сеть»).
-# off — выключен; sta — подключаться к сети; ap — своя точка доступа (телефон подключается прямо к камере).
+# Wi-Fi (svc/wifi.sh). Also changed from the web page ("Network" tab).
+# off — disabled; sta — connect to a network; ap — own access point (the phone connects directly to the camera).
 WIFI_MODE=off
-# 1 — включать Wi-Fi, только когда по кабелю нет связи (нет линка или адреса на eth0) дольше WIFI_WAIT с;
-# связь по кабелю вернулась и держится минуту — Wi-Fi выключается. 0 — Wi-Fi всегда, вместе с eth0.
+# 1 — enable Wi-Fi only when there is no connection over the cable (no link or address on eth0) for longer than WIFI_WAIT s;
+# when the cable connection is back and holds for a minute, Wi-Fi is turned off. 0 — Wi-Fi always, along with eth0.
 WIFI_BACKUP=1
 WIFI_WAIT=30
-# Сети для sta по убыванию приоритета (до трёх). WIFI_PSK — 64 hex-символа (PSK, его считает страница) или
-# пароль 8–63 символа в кавычках; пусто — открытая сеть.
+# Networks for sta in descending priority (up to three). WIFI_PSK — 64 hex characters (PSK, computed by the page) or
+# a password of 8–63 characters in quotes; empty — open network.
 WIFI_SSID=
 WIFI_PSK=
 WIFI_SSID2=
 WIFI_PSK2=
 WIFI_SSID3=
 WIFI_PSK3=
-# Адрес на wlan0 в режиме sta: dhcp или static (тогда WIFI_IP, WIFI_NETMASK, WIFI_GATEWAY, WIFI_DNS).
+# Address on wlan0 in sta mode: dhcp or static (then WIFI_IP, WIFI_NETMASK, WIFI_GATEWAY, WIFI_DNS).
 WIFI_IPMODE=dhcp
 WIFI_IP=
 WIFI_NETMASK=255.255.255.0
 WIFI_GATEWAY=
 WIFI_DNS=
-# 1 — первая настройка с телефона: нет кабеля, а сеть не задана или не подключается — камера включает свою точку
-# доступа (имя и пароль ниже). Пустой пароль создаётся случайным; он же в WIFI-SETUP.txt в корне карты. 0 — выключено.
-# Поддержка — в svc/wifi.sh платы (есть у ST426).
+# 1 — first setup from a phone: no cable, and the network is not set or does not connect — the camera enables its own
+# access point (name and password below). An empty password is generated randomly; it is also in WIFI-SETUP.txt in the SD card root. 0 — disabled.
+# Support is in the board's svc/wifi.sh (ST426 has it).
 WIFI_SETUP=1
-# Точка доступа (ap). Имя пусто — <HOSTNAME>-<4 последние цифры MAC wlan0>. Пароль WPA2 8–63 символа.
-# Камера — WIFI_AP_IP/24, клиенты получают адреса .100–.199.
+# Access point (ap). Empty name — <HOSTNAME>-<last 4 digits of the wlan0 MAC>. WPA2 password 8–63 characters.
+# The camera is WIFI_AP_IP/24, clients get addresses .100–.199.
 WIFI_AP_SSID=
 WIFI_AP_PASS=
 WIFI_AP_CHANNEL=6
 WIFI_AP_IP=192.168.4.1
 
-# Время (svc/timesync.sh). auto — из интернета (NTP), а если интернета нет — из заголовка
-# Date HTTP-ответа роутера; manual — ntpd и HTTP выключены, время ставится на web-странице (вкладка «Управление»).
-# Меняется и с web-страницы.
+# Time (svc/timesync.sh). auto — from the internet (NTP), and without internet from the
+# Date header of the router's HTTP response; manual — ntpd and HTTP are off, time is set on the web page ("Control" tab).
+# Also changed from the web page.
 TIME_MODE=auto
-# Серверы NTP через пробел; пусто — ntpd не запускать.
+# NTP servers separated by spaces; empty — do not start ntpd.
 NTP="pool.ntp.org"
-# Источник, когда NTP не отвечает: заголовок Date в HTTP-ответе, URL через пробел; gw — шлюз по умолчанию
-# (роутер). Нужен, если камере закрыт интернет. Пусто — не использовать.
+# Source when NTP does not answer: the Date header in an HTTP response, URLs separated by spaces; gw — default gateway
+# (router). Needed if the camera has no internet access. Empty — do not use.
 HTTP_TIME=gw
-# Часовой пояс в формате POSIX TZ (musl не читает базу зон). Киев: EET-2EEST,M3.5.0/3,M10.5.0/4
+# Time zone in POSIX TZ format (musl does not read the zone database). Kyiv: EET-2EEST,M3.5.0/3,M10.5.0/4
 TZ="EET-2EEST,M3.5.0/3,M10.5.0/4"
 
-# HTTP API и страница управления): busybox httpd на этом порту. Пусто — не запускать.
+# HTTP API and control page): busybox httpd on this port. Empty — do not start.
 HTTP_PORT=80
