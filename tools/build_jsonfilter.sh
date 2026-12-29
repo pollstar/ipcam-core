@@ -46,11 +46,20 @@ OPT=${OPT:--Os -pipe -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-ab
 command -v "${CROSS}gcc" >/dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
 command -v gcc >/dev/null || { echo "нет gcc для хоста (нужен для lemon)" >&2; exit 1; }
 
-sha256sum -c --quiet <<EOF
-40a24c8d8e7f515aaf0fde7948814519c58fb5273cb7d26dfd962c1105d5be2f  $DL/jsonpath-b903421.tar.gz
-024d302a3aadcbf9f78735320a6d5aedf8b77876c8ac8bbb95081ca55054c7eb  $DL/json-c-0.17.tar.gz
-566c0ca41fedaaa63e266b5e853459daf332cb87f4cc0516ce52c0bde125c729  $DL/libubox-a396f38.tar.gz
-EOF
+# У jsonpath и libubox две суммы: архив коммита (ссылки выше) и архив ветки, скачанный раньше.
+# Содержимое одно, различается имя каталога внутри.
+sum_ok() {
+    f=$DL/$1; shift
+    [ -f "$f" ] || { echo "нет $f: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+    have=$(sha256sum < "$f"); have=${have%% *}
+    for want in "$@"; do [ "$have" = "$want" ] && return 0; done
+    echo "$f: не та контрольная сумма" >&2; exit 1
+}
+sum_ok jsonpath-b903421.tar.gz b66682e8d66cd86cabe209aba6f395936817656c9a3078df7f33ee6922d5eb38 \
+    40a24c8d8e7f515aaf0fde7948814519c58fb5273cb7d26dfd962c1105d5be2f
+sum_ok json-c-0.17.tar.gz 024d302a3aadcbf9f78735320a6d5aedf8b77876c8ac8bbb95081ca55054c7eb
+sum_ok libubox-a396f38.tar.gz ba9c06eecb95aac050140719635073bd997d10d9c111df12f1e787b2940419dd \
+    566c0ca41fedaaa63e266b5e853459daf332cb87f4cc0516ce52c0bde125c729
 
 rm -rf "$B"
 mkdir -p "$B/jp" "$B/jc" "$B/ubox" "$B/inc/libubox" "$B/inc/json-c" "$DEST"
