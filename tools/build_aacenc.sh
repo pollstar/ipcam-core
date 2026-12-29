@@ -16,13 +16,13 @@ set -eu
 AAC=vo-aacenc-0.1.3
 AAC_SHA=ae38610405f862237f6c70360c406297cc4222abf82e86722c505ba74b53a97d
 
-[ -n "${CROSS:-}" ] || { echo "не задан CROSS: префикс тулчейна" >&2; exit 2; }
-[ -n "${DL:-}" ]    || { echo "не задан DL: каталог с архивами исходников" >&2; exit 2; }
-[ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить библиотеку" >&2; exit 2; }
-[ -n "${OPT:-}" ]   || { echo "не задан OPT: флаги компилятора" >&2; exit 2; }
+[ -n "${CROSS:-}" ] || { echo "CROSS is not set: toolchain prefix" >&2; exit 2; }
+[ -n "${DL:-}" ]    || { echo "DL is not set: directory with the source archives" >&2; exit 2; }
+[ -n "${DEST:-}" ]  || { echo "DEST is not set: where to put the library" >&2; exit 2; }
+[ -n "${OPT:-}" ]   || { echo "OPT is not set: compiler flags" >&2; exit 2; }
 
-command -v "${CROSS}gcc" > /dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
-[ -f "$DL/$AAC.tar.gz" ] || { echo "нет $DL/$AAC.tar.gz: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+command -v "${CROSS}gcc" > /dev/null || { echo "no ${CROSS}gcc in PATH" >&2; exit 1; }
+[ -f "$DL/$AAC.tar.gz" ] || { echo "no $DL/$AAC.tar.gz: download link is in the header of $0" >&2; exit 1; }
 echo "$AAC_SHA  $DL/$AAC.tar.gz" | sha256sum -c --quiet
 
 rm -rf "${DEST:?}/src" "${DEST:?}/lib" "${DEST:?}/include" "${DEST:?}/cppflags"
@@ -38,5 +38,5 @@ done
 "${CROSS}ar" rcs "$DEST/lib/libvo-aacenc.a" "$DEST"/src/o/*.o
 cp "$S"/common/include/*.h "$DEST/include/vo-aacenc/"
 echo "-I$DEST/include" > "$DEST/cppflags"
-echo "=== готово: $DEST"
+echo "=== done: $DEST"
 ls -l "$DEST/lib"

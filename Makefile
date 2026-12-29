@@ -30,7 +30,7 @@ SETS  := none st426 v851se $(FEATS:%=only_%) $(FEATS:%=no_%) $(if $(BOARD),board
 
 .PHONY: check check-audio check-ptz check-zones clean scripts $(SETS:%=check-%)
 check: $(SETS:%=check-%) scripts check-audio check-ptz check-zones
-	@echo "make check: наборов $(words $(SETS)), всё в порядке$(if $(filter 0,$(NET)), (БЕЗ rtsp и webrtc: NET=0))"
+	@echo "make check: $(words $(SETS)) sets, all passed$(if $(filter 0,$(NET)), (WITHOUT rtsp and webrtc: NET=0))"
 
 SUB = @+$(MAKE) -f $(ROOT)/tests/check.mk CORE=$(ROOT) O=$(O) SET=$(@:check-%=%)
 NONET := FEAT_RTSP=0 FEAT_WEBRTC=0
@@ -60,10 +60,10 @@ $(O)/live555/cppflags: $(ROOT)/tools/build_live555.sh $(wildcard $(ROOT)/tools/l
 $(O)/webrtc/cppflags: $(ROOT)/tools/build_webrtc.sh $(wildcard $(ROOT)/tools/webrtc/*)
 $(O)/aacenc/cppflags: $(ROOT)/tools/build_aacenc.sh
 $(O)/live555/cppflags $(O)/webrtc/cppflags $(O)/aacenc/cppflags:
-	@mkdir -p $(@D); echo "сборка $(notdir $(@D)) для ПК (один раз)"
+	@mkdir -p $(@D); echo "building $(notdir $(@D)) for the PC (once)"
 	@$(LIB_ENV) DEST=$(@D) sh $< > $(@D).log 2>&1 \
 	    || { rm -f $@; tail -15 $(@D).log >&2; \
-	         echo "$(notdir $(@D)) не собран, журнал: $(@D).log. Нет архивов — DL=<каталог> или NET=0" >&2; exit 1; }
+	         echo "$(notdir $(@D)) failed to build, log: $(@D).log. No archives? Set DL=<directory> or NET=0" >&2; exit 1; }
 	@touch $@
 
 # audio.c in action: a fake microphone, the real encoder. ffmpeg is needed; the sets run in turn — audio.c has shared
@@ -95,7 +95,7 @@ check-zones:
 # Camera scripts are executed by busybox ash, the closest to it on a PC is sh (dash).
 SCRIPTS := $(wildcard $(addprefix $(ROOT)/,api.d/*.sh lib/*.sh runtime/*.sh runtime/app/*.sh tools/*.sh www/cgi-bin/api))
 scripts:
-	@for f in $(SCRIPTS); do sh -n $$f || exit 1; done; echo "ok  скрипты ($(words $(SCRIPTS)))"
+	@for f in $(SCRIPTS); do sh -n $$f || exit 1; done; echo "ok  scripts ($(words $(SCRIPTS)))"
 
 clean:
 	rm -rf $(O)

@@ -31,15 +31,15 @@ MBED_SHA=ec35b18a6c593cf98c3e30db8b98ff93e8940a8c4e690e66b41dfc011d678110
 SRTP=libsrtp-2.6.0
 SRTP_SHA=bf641aa654861be10570bfc137d1441283822418e9757dc71ebb69a6cf84ea6b
 
-[ -n "${CROSS:-}" ] || { echo "не задан CROSS: префикс тулчейна" >&2; exit 2; }
-[ -n "${DL:-}" ]    || { echo "не задан DL: каталог с архивами исходников" >&2; exit 2; }
-[ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить библиотеки" >&2; exit 2; }
-[ -n "${OPT:-}" ]   || { echo "не задан OPT: флаги компилятора (float ABI — как у vrec)" >&2; exit 2; }
+[ -n "${CROSS:-}" ] || { echo "CROSS is not set: toolchain prefix" >&2; exit 2; }
+[ -n "${DL:-}" ]    || { echo "DL is not set: directory with the source archives" >&2; exit 2; }
+[ -n "${DEST:-}" ]  || { echo "DEST is not set: where to put the libraries" >&2; exit 2; }
+[ -n "${OPT:-}" ]   || { echo "OPT is not set: compiler flags (same float ABI as vrec)" >&2; exit 2; }
 SRC=$DEST/src
 
-command -v "${CROSS}gcc" > /dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
+command -v "${CROSS}gcc" > /dev/null || { echo "no ${CROSS}gcc in PATH" >&2; exit 1; }
 for f in "$MBED.tar.bz2" "$SRTP.tar.gz"; do
-    [ -f "$DL/$f" ] || { echo "нет $DL/$f: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+    [ -f "$DL/$f" ] || { echo "no $DL/$f: download link is in the header of $0" >&2; exit 1; }
 done
 echo "$MBED_SHA  $DL/$MBED.tar.bz2" | sha256sum -c --quiet
 echo "$SRTP_SHA  $DL/$SRTP.tar.gz" | sha256sum -c --quiet
@@ -72,5 +72,5 @@ cat > "$DEST/cppflags" <<END
 -I$DEST/include
 "-DMBEDTLS_USER_CONFIG_FILE=<mbedtls/mbedtls_user_config.h>"
 END
-echo "=== готово: $DEST"
+echo "=== done: $DEST"
 ls -l "$DEST/lib"

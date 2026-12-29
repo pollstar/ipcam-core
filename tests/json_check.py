@@ -7,7 +7,7 @@ def pairs(items):
     seen = {}
     for k, v in items:
         if k in seen:
-            raise ValueError(f"повторный ключ {k!r}")
+            raise ValueError(f"duplicate key {k!r}")
         seen[k] = v
     return seen
 
@@ -18,5 +18,5 @@ for path in sys.argv[1:]:
         json.loads(text, object_pairs_hook=pairs)
     except ValueError as e:
         at = getattr(e, "pos", None)
-        near = "" if at is None else f", около: {text[max(0, at - 60):at + 20]!r}"
+        near = "" if at is None else f", near: {text[max(0, at - 60):at + 20]!r}"
         sys.exit(f"{path}: {e}{near}")

@@ -23,21 +23,21 @@ for i, v in enumerate(x):
         if i - last > rate // 5:
             on.append((j["pts0"] / 1e6 + i / rate))
         last = i
-print("тоны, с:", " ".join("%.4f" % t for t in on))
-need([round(t) for t in on][:3] == [1, 2, 4], "тон 3 с не заглушён или лишний/пропавший тон")
-need(all(abs(t - round(t)) < 0.004 for t in on), "метки расходятся со звуком больше 4 мс")
+print("tones, s:", " ".join("%.4f" % t for t in on))
+need([round(t) for t in on][:3] == [1, 2, 4], "the 3 s tone is not muted, or a tone is extra or missing")
+need(all(abs(t - round(t)) < 0.004 for t in on), "timestamps differ from the sound by more than 4 ms")
 i = round((on[0] - j["pts0"] / 1e6 + 0.015) * rate)      # middle of the tone: AAC has an overshoot on the attack
 seg = x[i:i + rate // 40]
 rms = (sum(v * v for v in seg) / len(seg)) ** 0.5
-print("RMS тона %.0f из 5657" % rms)
-need(5000 < rms < 6300, "уровень")
+print("tone RMS %.0f of 5657" % rms)
+need(5000 < rms < 6300, "level")
 step = 1024 if aac else 320
-need(abs(j["span"] - (j["packets"] - 1) * step * 1e6 / rate) < 2000, "шаг меток")
-need(j["gain"] == 7 and j["status"]["mic_gain"] == 7, "mic_gain на ходу")
+need(abs(j["span"] - (j["packets"] - 1) * step * 1e6 / rate) < 2000, "timestamp step")
+need(j["gain"] == 7 and j["status"]["mic_gain"] == 7, "mic_gain on the fly")
 need(j["rec_on"] == (1 if aac else 0), "audio_rec_on")
-need(j["drained"] >= j["packets"] - 4 if aac else j["drained"] == 0, "пакеты в файл")
-need(j["status"]["state"] == "running" and not j["status"]["send_errors"] and j["status"]["muted_frames"], "статус")
+need(j["drained"] >= j["packets"] - 4 if aac else j["drained"] == 0, "packets to file")
+need(j["status"]["state"] == "running" and not j["status"]["send_errors"] and j["status"]["muted_frames"], "status")
 if bad:
     print(json.dumps(j))
     sys.exit("audio %s: %s" % (sys.argv[3], "; ".join(bad)))
-print("ok  audio %s: %d пакетов" % (sys.argv[3], j["packets"]))
+print("ok  audio %s: %d packets" % (sys.argv[3], j["packets"]))

@@ -42,7 +42,7 @@ if [ "${1:-}" = -r ]; then restart=1; shift; fi
 host=$1; shift
 case "$host" in *@*) ;; *) host=$USER_DEF@$host ;; esac
 
-[ -n "${SD_SRC:-}" ] || { echo "не задан SD_SRC: каталоги-источники через пробел" >&2; exit 2; }
+[ -n "${SD_SRC:-}" ] || { echo "SD_SRC is not set: source directories separated by spaces" >&2; exit 2; }
 
 # Files named explicitly in the command are removed from SD_KEEP: replacing them is what was asked.
 keep=
@@ -56,7 +56,7 @@ trap 'rm -rf "$stage"' EXIT
 
 # Sources are merged in the order listed: what comes later overrides what came before.
 for d in $SD_SRC; do
-    [ -d "$d" ] || { echo "нет каталога-источника $d" >&2; exit 1; }
+    [ -d "$d" ] || { echo "no source directory $d" >&2; exit 1; }
     cp -a "$d/." "$stage/"
 done
 
@@ -64,9 +64,9 @@ done
 # the build mark is in the file itself. Also checked on a full upload: without the utility or with an old
 # build, api on the card does not work.
 jf_check() {
-    [ -f "$stage/bin/jsonfilter" ] || { echo "нет bin/jsonfilter в источниках: сначала tools/build_jsonfilter.sh" >&2; return 1; }
+    [ -f "$stage/bin/jsonfilter" ] || { echo "no bin/jsonfilter in the sources: first run tools/build_jsonfilter.sh" >&2; return 1; }
     grep -aq 'compact-2' "$stage/bin/jsonfilter" ||
-        { echo "bin/jsonfilter собран без патчей (нет метки compact-2): пересоберите tools/build_jsonfilter.sh" >&2; return 1; }
+        { echo "bin/jsonfilter is built without the patches (no compact-2 mark): rebuild with tools/build_jsonfilter.sh" >&2; return 1; }
 }
 if [ $# -eq 0 ]; then jf_check; fi
 if [ $# -gt 0 ]; then
@@ -91,7 +91,7 @@ if [ $# -gt 0 ]; then
         case "$f" in bin/jsonfilter) jf_check || { rm -rf "$sel"; exit 1; }; break ;; esac
     done
     for f in "$@"; do
-        [ -e "$stage/$f" ] || { echo "нет $f ни в одном каталоге SD_SRC" >&2; rm -rf "$sel"; exit 1; }
+        [ -e "$stage/$f" ] || { echo "no $f in any SD_SRC directory" >&2; rm -rf "$sel"; exit 1; }
         mkdir -p "$sel/$(dirname "$f")"
         cp -a "$stage/$f" "$sel/$f"
     done
@@ -104,7 +104,7 @@ echo "→ $host:$DEST/"
 # On the camera: the session PATH starts with /tmp/bin (own busybox from the card).
 tar -C "$stage" --owner=0 --group=0 -cf - . | ssh ${SSH_OPTS:-} "$host" '
 set -e
-grep -q " '"$MOUNT"' " /proc/mounts || { echo "карта не смонтирована в '"$MOUNT"'" >&2; exit 1; }
+grep -q " '"$MOUNT"' " /proc/mounts || { echo "the card is not mounted on '"$MOUNT"'" >&2; exit 1; }
 d='"$DEST"'/.deploy
 rm -rf "$d"; mkdir -p "$d"; cd "$d"
 tar -xof -
@@ -112,7 +112,7 @@ find . -type f | while read -r f; do
     f=${f#./}
     case " '"$keep"' " in *" $f "*)
         if [ -e "'"$DEST"'/$f" ]; then
-            echo "оставлен как был: $f (заменить — указать его в команде явно)"
+            echo "kept as is: $f (to replace it, name it in the command)"
             continue
         fi ;;
     esac
@@ -120,5 +120,5 @@ find . -type f | while read -r f; do
     mv -f "$f" "'"$DEST"'/$f"
 done
 cd /; rm -rf "$d"; sync
-echo "готово, sync сделан"
+echo "done, synced"
 '"${restart:+. ~/.profile 2>/dev/null; sh $DEST/app/run.sh restart}"

@@ -63,14 +63,14 @@ VREC_CONF   := /mnt/sdcard/custom/app/vrec.conf
 
 ```
 $ make core-info                       # ST426
-плата:    st426-8m
-функции:  PTZ WIFI
-общие:    vrec pipe record status util json mux ring store event conf ptz
+board:    st426-8m
+features: PTZ WIFI
+common:   vrec pipe record status util json mux ring store event conf ptz
 
 $ make core-info BOARD_MK=.../v851se-board.mk
-плата:    v851se
-функции:  PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT PHOTO RTSP WEBRTC OSD
-общие:    ... ptz zoom npu yolo light audio speaker zones photo webrtc rtsp
+board:    v851se
+features: PTZ ZOOM GUN NPU MOTION AUDIO SPEAKER LIGHT PHOTO RTSP WEBRTC OSD
+common:   ... ptz zoom npu yolo light audio speaker zones photo webrtc rtsp
 ```
 
 У ST426 при этом `NPIPES=1` и `sizeof(cfg)=1944`, у V851SE — `NPIPES=2` и `3040`.

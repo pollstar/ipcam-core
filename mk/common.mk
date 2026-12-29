@@ -16,7 +16,7 @@
 # as the platform code, and sees only the include/ of this repository.
 
 ifndef BOARD_MK
-$(error не задан BOARD_MK: укажите файл конфигурации платы)
+$(error BOARD_MK is not set: specify the board configuration file)
 endif
 include $(BOARD_MK)
 
@@ -120,8 +120,8 @@ $(BUILD) $(OUT):
 # What got built, in one line, so that the board configuration is visible in the build log.
 .PHONY: core-info
 core-info:
-	@echo "плата:     $(BOARD_NAME)"
-	@echo "ядро:      $(CORE_VERSION)"
-	@echo "функции:   $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
-	@echo "общие:     $(CORE_MODS) $(CORE_CXX_MODS)"
-	@echo "платформа: $(notdir $(HAL_SRC:.c=)) $(notdir $(PLAT_SRC:.c=))"
+	@echo "board:     $(BOARD_NAME)"
+	@echo "core:      $(CORE_VERSION)"
+	@echo "features:  $(foreach f,$(FEATURES),$(if $(filter 1,$(FEAT_$(f))),$(f)))"
+	@echo "common:    $(CORE_MODS) $(CORE_CXX_MODS)"
+	@echo "platform:  $(notdir $(HAL_SRC:.c=)) $(notdir $(PLAT_SRC:.c=))"

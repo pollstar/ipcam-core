@@ -37,23 +37,23 @@ set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 
-[ -n "${CROSS:-}" ] || { echo "не задан CROSS: префикс тулчейна" >&2; exit 2; }
-[ -n "${DL:-}" ]    || { echo "не задан DL: каталог с архивами исходников" >&2; exit 2; }
-[ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить jsonfilter" >&2; exit 2; }
+[ -n "${CROSS:-}" ] || { echo "CROSS is not set: toolchain prefix" >&2; exit 2; }
+[ -n "${DL:-}" ]    || { echo "DL is not set: directory with the source archives" >&2; exit 2; }
+[ -n "${DEST:-}" ]  || { echo "DEST is not set: where to put jsonfilter" >&2; exit 2; }
 B=${BUILD:-$DEST/../../build/jsonfilter}
 OPT=${OPT:--Os -pipe -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections -fdata-sections}
 
-command -v "${CROSS}gcc" >/dev/null || { echo "нет ${CROSS}gcc в PATH" >&2; exit 1; }
-command -v gcc >/dev/null || { echo "нет gcc для хоста (нужен для lemon)" >&2; exit 1; }
+command -v "${CROSS}gcc" >/dev/null || { echo "no ${CROSS}gcc in PATH" >&2; exit 1; }
+command -v gcc >/dev/null || { echo "no host gcc (needed for lemon)" >&2; exit 1; }
 
 # jsonpath and libubox have two checksums: the commit archive (links above) and the branch archive downloaded earlier.
 # The contents are the same, the directory name inside differs.
 sum_ok() {
     f=$DL/$1; shift
-    [ -f "$f" ] || { echo "нет $f: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+    [ -f "$f" ] || { echo "no $f: download link is in the header of $0" >&2; exit 1; }
     have=$(sha256sum < "$f"); have=${have%% *}
     for want in "$@"; do [ "$have" = "$want" ] && return 0; done
-    echo "$f: не та контрольная сумма" >&2; exit 1
+    echo "$f: wrong checksum" >&2; exit 1
 }
 sum_ok jsonpath-b903421.tar.gz b66682e8d66cd86cabe209aba6f395936817656c9a3078df7f33ee6922d5eb38 \
     40a24c8d8e7f515aaf0fde7948814519c58fb5273cb7d26dfd962c1105d5be2f
@@ -65,7 +65,7 @@ rm -rf "$B"
 mkdir -p "$B/jp" "$B/jc" "$B/ubox" "$B/inc/libubox" "$B/inc/json-c" "$DEST"
 tar -xzf "$DL/jsonpath-b903421.tar.gz" -C "$B/jp" --strip-components=1
 for p in "$HERE"/jsonfilter-patches/*.patch; do
-    patch -d "$B/jp" -p1 < "$p" || { echo "патч $p не наложился на jsonpath" >&2; exit 1; }
+    patch -d "$B/jp" -p1 < "$p" || { echo "patch $p did not apply to jsonpath" >&2; exit 1; }
 done
 tar -xzf "$DL/json-c-0.17.tar.gz" -C "$B/jc" --strip-components=1
 tar -xzf "$DL/libubox-a396f38.tar.gz" -C "$B/ubox" --strip-components=1
@@ -146,5 +146,5 @@ gcc -w -o contrib/lemon contrib/lemon.c
 "${CROSS}strip" jsonfilter
 install -m 0755 jsonfilter "$DEST/jsonfilter"
 
-echo "=== готово"
+echo "=== done"
 ls -l "$DEST/jsonfilter"

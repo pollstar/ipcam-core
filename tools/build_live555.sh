@@ -52,15 +52,15 @@ VER=live.2021.05.03
 SHA=ae73241f9cc4ab740d60737c0438d62a7635af3822de5d84acf275793de42029
 MODS="UsageEnvironment BasicUsageEnvironment groupsock liveMedia"
 
-[ -n "${CROSS:-}" ] || { echo "не задан CROSS: префикс тулчейна" >&2; exit 2; }
-[ -n "${DL:-}" ]    || { echo "не задан DL: каталог с архивом исходников" >&2; exit 2; }
-[ -n "${DEST:-}" ]  || { echo "не задан DEST: куда положить библиотеки" >&2; exit 2; }
-[ -n "${OPT:-}" ]   || { echo "не задан OPT: флаги компилятора (float ABI — как у vrec)" >&2; exit 2; }
+[ -n "${CROSS:-}" ] || { echo "CROSS is not set: toolchain prefix" >&2; exit 2; }
+[ -n "${DL:-}" ]    || { echo "DL is not set: directory with the source archive" >&2; exit 2; }
+[ -n "${DEST:-}" ]  || { echo "DEST is not set: where to put the libraries" >&2; exit 2; }
+[ -n "${OPT:-}" ]   || { echo "OPT is not set: compiler flags (same float ABI as vrec)" >&2; exit 2; }
 SRC=${BUILD:-$DEST/src}
 CXXWARN=${CXXWARN:--Wall -Werror=format}
 
-command -v "${CROSS}g++" > /dev/null || { echo "нет ${CROSS}g++ в PATH" >&2; exit 1; }
-[ -f "$DL/$VER.tar.gz" ] || { echo "нет $DL/$VER.tar.gz: ссылка на загрузку — в шапке $0" >&2; exit 1; }
+command -v "${CROSS}g++" > /dev/null || { echo "no ${CROSS}g++ in PATH" >&2; exit 1; }
+[ -f "$DL/$VER.tar.gz" ] || { echo "no $DL/$VER.tar.gz: download link is in the header of $0" >&2; exit 1; }
 echo "$SHA  $DL/$VER.tar.gz" | sha256sum -c --quiet
 
 rm -rf "$SRC" "$DEST/lib" "$DEST/include" "$DEST/cppflags"
@@ -69,7 +69,7 @@ tar -xzf "$DL/$VER.tar.gz" -C "$SRC" --strip-components=1
 chmod -R u+w "$SRC"
 for p in "$HERE"/live555-patches/*.patch; do
     echo "=== patch $(basename "$p")"
-    patch -d "$SRC" -p1 --no-backup-if-mismatch < "$p" || { echo "патч $p не наложился" >&2; exit 1; }
+    patch -d "$SRC" -p1 --no-backup-if-mismatch < "$p" || { echo "patch $p did not apply" >&2; exit 1; }
 done
 
 # These defines are visible in the headers, so they also go into cppflags.
@@ -106,5 +106,5 @@ done
     echo "$DEFS"
     for m in $MODS; do echo "-I$DEST/include/$m"; done
 } > "$DEST/cppflags"
-echo "=== готово: $DEST"
+echo "=== done: $DEST"
 ls -l "$DEST/lib"
